@@ -27,7 +27,7 @@ struct actor {
     int health = 10;
     float atkbuffs = 1;
     int def{};
-    status status = status::NONE;
+    status state = status::NONE;
     bool player = false;
 };
 
@@ -43,10 +43,10 @@ void enemyDeath(actor enemy){
 void playCard(actor &user, actor &opponent,card &c){
     opponent.health -= clamp(((int)round(c.damage * user.atkbuffs) - opponent.def),0,100);
     opponent.def -= (int)round(c.damage * user.atkbuffs);
-    opponent.status = c.effect;
+    opponent.state = c.effect;
     if (opponent.def < 0) opponent.def = 0;
     user.def += c.plusDef;
-    if(user.status == status::POISON){
+    if(user.state == status::POISON){
         user.health--;
     }
     if(user.player && user.health <= 0){

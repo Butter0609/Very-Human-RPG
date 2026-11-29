@@ -1,7 +1,9 @@
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <iostream>
+#include <random>
 #include <string>
 #include <vector>
 #include "cardClass.hpp"
@@ -22,6 +24,7 @@ struct Room {
     float width;
     float height;
     std::vector<SDL_FRect> obstacles;
+    std::vector<Uint8> collisionMask;
 };
 
 SDL_Texture* createRoomTexture(SDL_Renderer* renderer, SDL_Surface* atlas,
@@ -62,6 +65,165 @@ SDL_Texture* createRoomTexture(SDL_Renderer* renderer, SDL_Surface* atlas,
     SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
     SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
     return texture;
+}
+
+SDL_Texture* createMapTexture(SDL_Renderer* renderer, SDL_Surface* atlas,
+                              const SDL_Rect& sourceRect) {
+    SDL_Surface* mapSurface = SDL_CreateSurface(sourceRect.w, sourceRect.h,
+                                                 SDL_PIXELFORMAT_RGBA32);
+    if (!mapSurface || !SDL_BlitSurface(atlas, &sourceRect, mapSurface, nullptr)) {
+        std::cerr << "Couldn't crop outdoor map: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(mapSurface);
+        return nullptr;
+    }
+
+    SDL_Texture* texture = SDL_CreateTextureFromSurface(renderer, mapSurface);
+    SDL_DestroySurface(mapSurface);
+    if (!texture) {
+        std::cerr << "Couldn't create outdoor map texture: " << SDL_GetError() << '\n';
+        return nullptr;
+    }
+    SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
+    return texture;
+}
+
+std::vector<Uint8> createReferenceCollisionMask(SDL_Surface* reference,
+                                                SDL_Surface* map,
+                                                const SDL_Rect& sourceRect,
+                                                bool preserveUnderpass = false) {
+    if (!reference || !map) {
+        return {};
+    }
+    SDL_Surface* maskSurface = SDL_CreateSurface(sourceRect.w, sourceRect.h,
+                                                  SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface* mapSurface = SDL_CreateSurface(sourceRect.w, sourceRect.h,
+                                                 SDL_PIXELFORMAT_RGBA32);
+    if (!maskSurface || !mapSurface ||
+        !SDL_BlitSurface(reference, &sourceRect, maskSurface, nullptr) ||
+        !SDL_BlitSurface(map, &sourceRect, mapSurface, nullptr)) {
+        std::cerr << "Couldn't crop housing collision reference: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(maskSurface);
+        SDL_DestroySurface(mapSurface);
+        return {};
+    }
+
+    std::vector<Uint8> mask(static_cast<size_t>(sourceRect.w) * sourceRect.h);
+    if (!SDL_LockSurface(maskSurface)) {
+        std::cerr << "Couldn't lock housing collision reference: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(maskSurface);
+        SDL_DestroySurface(mapSurface);
+        return {};
+    }
+    if (!SDL_LockSurface(mapSurface)) {
+        std::cerr << "Couldn't lock housing map: " << SDL_GetError() << '\n';
+        SDL_UnlockSurface(maskSurface);
+        SDL_DestroySurface(maskSurface);
+        SDL_DestroySurface(mapSurface);
+        return {};
+    }
+    for (int y = 0; y < sourceRect.h; ++y) {
+        const auto* pixel = static_cast<const Uint8*>(maskSurface->pixels) +
+                            y * maskSurface->pitch;
+        const auto* mapPixel = static_cast<const Uint8*>(mapSurface->pixels) +
+                               y * mapSurface->pitch;
+        for (int x = 0; x < sourceRect.w; ++x, pixel += 4, mapPixel += 4) {
+            const bool blackReferenceStroke =
+                pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0;
+            const bool blackInOriginalMap =
+                mapPixel[0] == 0 && mapPixel[1] == 0 && mapPixel[2] == 0;
+            const bool underpassOpening = preserveUnderpass && x >= 140 && x < 550 &&
+                                          y >= 585 && y < 622;
+            mask[static_cast<size_t>(y) * sourceRect.w + x] =
+                blackReferenceStroke && !blackInOriginalMap && !underpassOpening;
+        }
+    }
+    SDL_UnlockSurface(maskSurface);
+    SDL_UnlockSurface(mapSurface);
+    SDL_DestroySurface(maskSurface);
+    SDL_DestroySurface(mapSurface);
+    return mask;
+}
+
+std::vector<Uint8> createRoomFloorCollisionMask(SDL_Surface* atlas,
+                                                const SDL_Rect& sourceRect) {
+    SDL_Surface* roomSurface = SDL_CreateSurface(sourceRect.w, sourceRect.h,
+                                                  SDL_PIXELFORMAT_RGBA32);
+    if (!roomSurface || !SDL_BlitSurface(atlas, &sourceRect, roomSurface, nullptr)) {
+        std::cerr << "Couldn't crop DMV room collision data: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(roomSurface);
+        return {};
+    }
+
+    std::vector<Uint8> mask(static_cast<size_t>(sourceRect.w) * sourceRect.h);
+    if (!SDL_LockSurface(roomSurface)) {
+        std::cerr << "Couldn't lock DMV room collision data: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(roomSurface);
+        return {};
+    }
+    for (int y = 0; y < sourceRect.h; ++y) {
+        const auto* pixel = static_cast<const Uint8*>(roomSurface->pixels) +
+                            y * roomSurface->pitch;
+        for (int x = 0; x < sourceRect.w; ++x, pixel += 4) {
+            const int mapX = sourceRect.x + x;
+            const int mapY = sourceRect.y + y;
+            const bool carpetFloor =
+                (pixel[0] == 200 && pixel[1] == 128 && pixel[2] == 120) ||
+                (pixel[0] == 216 && pixel[1] == 168 && pixel[2] == 160) ||
+                (pixel[0] == 184 && pixel[1] == 96 && pixel[2] == 80) ||
+                (pixel[0] == 192 && pixel[1] == 88 && pixel[2] == 64);
+            const bool entranceMat = mapX >= 648 && mapX < 682 &&
+                                     mapY >= 438 && mapY < 462;
+            mask[static_cast<size_t>(y) * sourceRect.w + x] =
+                !(carpetFloor || entranceMat);
+        }
+    }
+    SDL_UnlockSurface(roomSurface);
+    SDL_DestroySurface(roomSurface);
+    return mask;
+}
+
+std::vector<Uint8> createYellowRoomCollisionMask(SDL_Surface* atlas,
+                                                 const SDL_Rect& sourceRect) {
+    SDL_Surface* roomSurface = SDL_CreateSurface(sourceRect.w, sourceRect.h,
+                                                  SDL_PIXELFORMAT_RGBA32);
+    if (!roomSurface || !SDL_BlitSurface(atlas, &sourceRect, roomSurface, nullptr)) {
+        std::cerr << "Couldn't crop yellow room collision data: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(roomSurface);
+        return {};
+    }
+
+    std::vector<Uint8> mask(static_cast<size_t>(sourceRect.w) * sourceRect.h);
+    if (!SDL_LockSurface(roomSurface)) {
+        std::cerr << "Couldn't lock yellow room collision data: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(roomSurface);
+        return {};
+    }
+    for (int y = 0; y < sourceRect.h; ++y) {
+        const auto* pixel = static_cast<const Uint8*>(roomSurface->pixels) +
+                            y * roomSurface->pitch;
+        for (int x = 0; x < sourceRect.w; ++x, pixel += 4) {
+            const int mapX = sourceRect.x + x;
+            const int mapY = sourceRect.y + y;
+            const bool tiledFloor =
+                (pixel[0] == 216 && pixel[1] == 208 && pixel[2] == 80) ||
+                (pixel[0] == 176 && pixel[1] == 176 && pixel[2] == 160) ||
+                (pixel[0] == 208 && pixel[1] == 208 && pixel[2] == 176) ||
+                (pixel[0] == 240 && pixel[1] == 240 && pixel[2] == 160);
+            const bool upperWall = mapY < 65;
+            const bool longCounter = mapX >= 320 && mapY >= 95 && mapY < 130;
+            const bool tableFootprint = mapX >= 337 && mapX < 372 &&
+                                        mapY >= 50 && mapY < 84;
+            const bool leftPassage = mapX < 298 && mapY >= 136;
+            const bool rightPassage = mapX >= 402 && mapY >= 136;
+            const bool walkable = (tiledFloor && !upperWall && !longCounter &&
+                                   !tableFootprint) ||
+                                  leftPassage || rightPassage;
+            mask[static_cast<size_t>(y) * sourceRect.w + x] = !walkable;
+        }
+    }
+    SDL_UnlockSurface(roomSurface);
+    SDL_DestroySurface(roomSurface);
+    return mask;
 }
 
 SDL_FRect toScreenRect(const Room& room, const SDL_FRect& mapRect) {
@@ -109,7 +271,7 @@ int main() {
         return 1;
     }
 
-    SDL_Window* window = SDL_CreateWindow("My Game", 800, 600, 0);
+    SDL_Window* window = SDL_CreateWindow("My Game", 800, 600, SDL_WINDOW_RESIZABLE);
 
     if (!window) {
         cerr << "Could not create window: " << SDL_GetError() << '\n';
@@ -121,6 +283,14 @@ int main() {
 
     if (!renderer) {
         cerr << "Could not create renderer: " << SDL_GetError() << '\n';
+        SDL_DestroyWindow(window);
+        SDL_Quit();
+        return 1;
+    }
+    if (!SDL_SetRenderLogicalPresentation(renderer, 800, 600,
+                                         SDL_LOGICAL_PRESENTATION_LETTERBOX)) {
+        cerr << "Could not set logical render size: " << SDL_GetError() << '\n';
+        SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 1;
@@ -214,12 +384,80 @@ int main() {
     }
     const SDL_Rect diningRoomCrop = {576, 24, 176, 144};
     const SDL_Rect bedroomCrop = {800, 24, 144, 144};
+        const SDL_Rect nextIndoorRoomCrop = {568, 306, 368, 162};
+    const SDL_Rect topYellowRoomCrop = {282, 0, 136, 154};
+    const SDL_Rect outdoorCityCrop = {0, 0, 735, 318};
     SDL_Texture* diningRoomTexture = createRoomTexture(renderer, mapAtlas, diningRoomCrop);
     SDL_Texture* bedroomTexture = createRoomTexture(renderer, mapAtlas, bedroomCrop);
+        const string nextIndoorAtlasPath = string(basePath) + "assets/indoorMaps2.bmp";
+        SDL_Surface* nextIndoorAtlas = SDL_LoadBMP(nextIndoorAtlasPath.c_str());
+        SDL_Texture* nextIndoorRoomTexture = nextIndoorAtlas
+                                   ? createRoomTexture(renderer, nextIndoorAtlas,
+                                                 nextIndoorRoomCrop)
+                                   : nullptr;
+        std::vector<Uint8> nextIndoorCollisionMask = nextIndoorAtlas
+                                         ? createRoomFloorCollisionMask(
+                                             nextIndoorAtlas, nextIndoorRoomCrop)
+                                         : std::vector<Uint8>{};
+        SDL_Texture* topYellowRoomTexture = nextIndoorAtlas
+                                                ? createRoomTexture(renderer, nextIndoorAtlas,
+                                                                    topYellowRoomCrop)
+                                                : nullptr;
+        std::vector<Uint8> topYellowRoomCollisionMask = nextIndoorAtlas
+                                                            ? createYellowRoomCollisionMask(
+                                                                  nextIndoorAtlas,
+                                                                  topYellowRoomCrop)
+                                                            : std::vector<Uint8>{};
+        SDL_DestroySurface(nextIndoorAtlas);
+    const string outdoorMapPath = string(basePath) + "assets/outdoorHomeMap.bmp";
+    SDL_Surface* outdoorMapAtlas = SDL_LoadBMP(outdoorMapPath.c_str());
+    SDL_Texture* outdoorCityTexture = outdoorMapAtlas
+                                          ? createMapTexture(renderer, outdoorMapAtlas,
+                                                             outdoorCityCrop)
+                                          : nullptr;
+    const string housingBordersPath = string(basePath) + "assets/Borders1.bmp";
+    SDL_Surface* housingBordersAtlas = SDL_LoadBMP(housingBordersPath.c_str());
+    std::vector<Uint8> housingCollisionMask = housingBordersAtlas && outdoorMapAtlas
+                                      ? createReferenceCollisionMask(
+                                                        housingBordersAtlas, outdoorMapAtlas,
+                                                        outdoorCityCrop)
+                                                  : std::vector<Uint8>{};
+    SDL_DestroySurface(housingBordersAtlas);
+    SDL_DestroySurface(outdoorMapAtlas);
+    const string outsideMapPath = string(basePath) + "assets/outsideMap.bmp";
+    const SDL_Rect outsideMapCrop = {0, 0, 648, 1606};
+    const SDL_Rect bridgeForegroundCrop = {140, 455, 410, 175};
+    SDL_Surface* outsideMapAtlas = SDL_LoadBMP(outsideMapPath.c_str());
+    SDL_Texture* outsideMapTexture = outsideMapAtlas
+                                         ? createMapTexture(renderer, outsideMapAtlas,
+                                                            outsideMapCrop)
+                                         : nullptr;
+    SDL_Texture* bridgeForegroundTexture = outsideMapAtlas
+                                               ? createMapTexture(renderer, outsideMapAtlas,
+                                                                  bridgeForegroundCrop)
+                                               : nullptr;
+    const string outsideBordersPath = string(basePath) + "assets/Borders2.bmp";
+    SDL_Surface* outsideBordersAtlas = SDL_LoadBMP(outsideBordersPath.c_str());
+    std::vector<Uint8> outsideCollisionMask = outsideBordersAtlas && outsideMapAtlas
+                                                  ? createReferenceCollisionMask(
+                                                        outsideBordersAtlas, outsideMapAtlas,
+                                                        outsideMapCrop, true)
+                                                  : std::vector<Uint8>{};
+    SDL_DestroySurface(outsideBordersAtlas);
+    SDL_DestroySurface(outsideMapAtlas);
     SDL_DestroySurface(mapAtlas);
-    if (!diningRoomTexture || !bedroomTexture) {
+    if (!diningRoomTexture || !bedroomTexture || !nextIndoorRoomTexture ||
+        nextIndoorCollisionMask.empty() || !topYellowRoomTexture ||
+        topYellowRoomCollisionMask.empty() || !outdoorCityTexture ||
+        housingCollisionMask.empty() ||
+        !outsideMapTexture || !bridgeForegroundTexture || outsideCollisionMask.empty()) {
         SDL_DestroyTexture(diningRoomTexture);
         SDL_DestroyTexture(bedroomTexture);
+        SDL_DestroyTexture(nextIndoorRoomTexture);
+        SDL_DestroyTexture(topYellowRoomTexture);
+        SDL_DestroyTexture(outdoorCityTexture);
+        SDL_DestroyTexture(outsideMapTexture);
+        SDL_DestroyTexture(bridgeForegroundTexture);
         SDL_DestroyTexture(sprite);
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
@@ -242,10 +480,12 @@ int main() {
                      {80.0f, 113.0f, 15.0f, 17.0f},
                      {129.0f, 96.0f, 15.0f, 17.0f},
                      {129.0f, 113.0f, 15.0f, 17.0f},
-                     {97.0f, 59.0f, 16.0f, 27.0f},
-                     {113.0f, 60.0f, 29.0f, 23.0f},
-                     {0.0f, 42.0f, 16.0f, 4.0f},
-                     {52.0f, 42.0f, 124.0f, 4.0f}}};
+                     {97.0f, 66.0f, 16.0f, 20.0f},
+                     {113.0f, 67.0f, 29.0f, 16.0f},
+                     {0.0f, 42.0f, 28.0f, 4.0f},
+                     {52.0f, 42.0f, 124.0f, 4.0f},
+                     {28.0f, 32.0f, 4.0f, 13.0f},
+                     {48.0f, 32.0f, 4.0f, 13.0f}}};
     Room bedroom{bedroomTexture,
                  {(800.0f - bedroomCrop.w * mapScale) / 2.0f, 12.0f,
                   bedroomCrop.w * mapScale, bedroomCrop.h * mapScale},
@@ -257,7 +497,53 @@ int main() {
                   {112.0f, 26.0f, 31.0f, 30.0f},
                   {0.0f, 42.0f, 12.0f, 4.0f},
                   {36.0f, 42.0f, 108.0f, 4.0f},
+                  {12.0f, 32.0f, 4.0f, 13.0f},
+                  {32.0f, 32.0f, 4.0f, 13.0f},
                   {130.0f, 48.0f, 14.0f, 15.0f}}};
+    Room nextIndoorRoom{nextIndoorRoomTexture,
+                        {0.0f, 0.0f, nextIndoorRoomCrop.w * mapScale,
+                         nextIndoorRoomCrop.h * mapScale},
+                        mapScale, static_cast<float>(nextIndoorRoomCrop.w),
+                        static_cast<float>(nextIndoorRoomCrop.h),
+                        {}, nextIndoorCollisionMask};
+    Room topYellowRoom{topYellowRoomTexture,
+                       {0.0f, 0.0f, topYellowRoomCrop.w * mapScale,
+                        topYellowRoomCrop.h * mapScale},
+                       mapScale, static_cast<float>(topYellowRoomCrop.w),
+                       static_cast<float>(topYellowRoomCrop.h),
+                       {}, topYellowRoomCollisionMask};
+    Room outdoorCity{outdoorCityTexture,
+                     {0.0f, 0.0f, outdoorCityCrop.w * mapScale,
+                      outdoorCityCrop.h * mapScale},
+                     mapScale, static_cast<float>(outdoorCityCrop.w),
+                     static_cast<float>(outdoorCityCrop.h),
+                     {}, housingCollisionMask};
+    Room outsideWorld{outsideMapTexture,
+                      {0.0f, 0.0f, outsideMapCrop.w * mapScale,
+                       outsideMapCrop.h * mapScale},
+                      mapScale, static_cast<float>(outsideMapCrop.w),
+                      static_cast<float>(outsideMapCrop.h),
+                      {}, outsideCollisionMask};
+    struct CitySpawn {
+        float centerX;
+        float footY;
+        float doorLineY;
+        float doorHalfWidth;
+    };
+    const std::array<CitySpawn, 3> citySpawns = {{{584.0f, 96.0f, 78.0f, 8.0f},
+                                                  {329.0f, 246.0f, 228.0f, 8.0f},
+                                                  {534.0f, 244.0f, 226.0f, 8.0f}}};
+    std::random_device randomDevice;
+    std::mt19937 randomEngine(randomDevice());
+    std::uniform_int_distribution<int> spawnChoice(0,
+                                                    static_cast<int>(citySpawns.size()) - 1);
+    const CitySpawn citySpawn = citySpawns[spawnChoice(randomEngine)];
+    constexpr float topYellowEntranceCenterX = 584.0f;
+    constexpr float topYellowExitCenterX = 612.0f;
+    constexpr float futureMapDoorThresholdY = 1428.0f;
+    constexpr float futureMapDoorHalfWidth = 9.0f;
+    const std::array<float, 2> futureMapDoorCentersX = {272.0f, 321.0f};
+    float outsideReturnDoorCenterX = futureMapDoorCentersX[0];
     int currentRoom = 1;
     Room* activeRoom = &bedroom;
     float playerX = bedroom.bounds.x + 93.0f * mapScale;
@@ -280,9 +566,15 @@ int main() {
     std::string interactionMessage;
     Uint64 interactionMessageUntil = 0;
     bool doormatMessageShown = false;
+    bool cityExitMessageShown = false;
     bool doorWalkActive = false;
+    bool doorWalkAligning = false;
+    bool doorWalkHorizontal = false;
     float doorWalkRemaining = 0.0f;
     int doorTargetRoom = 0;
+    float doorWalkTargetX = 0.0f;
+    float cameraX = 0.0f;
+    float cameraY = 0.0f;
 
     while (running) {
         while (SDL_PollEvent(&event)) {
@@ -326,15 +618,26 @@ int main() {
                     menuMode = menuMode == MenuMode::Inventory ? MenuMode::None : MenuMode::Inventory;
                     selectedButton = 0;
                 } else if (key == SDLK_E && menuMode == MenuMode::None) {
-                    const float localX = (playerX + playerWidth * 0.5f - activeRoom->bounds.x) /
-                                         activeRoom->scale;
-                    const float localY = (playerY + playerHeight - activeRoom->bounds.y) /
-                                         activeRoom->scale;
-                    if (currentRoom == 0 && localX >= 10.0f && localX <= 53.0f && localY >= 119.0f) {
-                        interactionMessage = "This doorway is not connected yet.";
-                    } else {
-                        interactionMessage = "Nothing nearby to interact with.";
+                    bool nearFutureMapDoor = false;
+                    if (currentRoom == 3) {
+                        const float mapCenterX =
+                            (playerX + playerWidth * 0.5f - outsideWorld.bounds.x) /
+                            outsideWorld.scale;
+                        const float mapFootY =
+                            (playerY + playerHeight - outsideWorld.bounds.y) /
+                            outsideWorld.scale;
+                        for (const float doorCenterX : futureMapDoorCentersX) {
+                            if (std::abs(mapCenterX - doorCenterX) <= 20.0f &&
+                                mapFootY >= futureMapDoorThresholdY - 16.0f &&
+                                mapFootY <= futureMapDoorThresholdY + 28.0f) {
+                                nearFutureMapDoor = true;
+                                break;
+                            }
+                        }
                     }
+                    interactionMessage = nearFutureMapDoor
+                                             ? "The DMV entrance is here."
+                                             : "Nothing nearby to interact with.";
                     interactionMessageUntil = SDL_GetTicks() + 1800;
                 } else if (menuMode != MenuMode::None &&
                            (key == SDLK_DOWN || key == SDLK_S || key == SDLK_UP || key == SDLK_W)) {
@@ -372,31 +675,191 @@ int main() {
             if (keys[SDL_SCANCODE_DOWN] || keys[SDL_SCANCODE_S]) moveY += 1.0f;
         }
         if (doorWalkActive) {
-            moveY = -1.0f;
+            const bool walkingDownThroughDoor =
+                doorTargetRoom == 2 || (currentRoom == 4 && doorTargetRoom == 3);
+            if (doorWalkHorizontal) {
+                moveX = 1.0f;
+                moveY = 0.0f;
+            } else {
+                moveY = walkingDownThroughDoor ? 1.0f : -1.0f;
+            }
         }
         const bool isMoving = doorWalkActive || moveX != 0.0f || moveY != 0.0f;
-        const bool isRunning = !doorWalkActive &&
+        const bool isRunning = isMoving && !doorWalkActive &&
                                (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]);
         if (isMoving) {
+            if (moveX == 0.0f || moveY == 0.0f) {
+                if (std::abs(moveY) >= std::abs(moveX)) {
+                    directionRow = moveY < 0.0f ? 3 : 0;
+                } else {
+                    directionRow = moveX < 0.0f ? 2 : 1;
+                }
+            }
             const float length = std::sqrt(moveX * moveX + moveY * moveY);
             moveX /= length;
             moveY /= length;
             const float speed = doorWalkActive ? 44.0f : (isRunning ? runSpeed : walkSpeed);
             if (doorWalkActive) {
-                playerY = std::max(activeRoom->bounds.y, playerY - speed * deltaTime);
-                doorWalkRemaining -= deltaTime;
-                if (doorWalkRemaining <= 0.0f) {
-                    currentRoom = doorTargetRoom;
-                    activeRoom = currentRoom == 0 ? &diningRoom : &bedroom;
-                    if (currentRoom == 0) {
-                        playerX = activeRoom->bounds.x + 30.0f * activeRoom->scale;
-                        playerY = activeRoom->bounds.y + 43.0f * activeRoom->scale;
+                if (doorWalkAligning) {
+                    const float offsetX = doorWalkTargetX - playerX;
+                    const float alignmentStep = 80.0f * deltaTime;
+                    if (std::abs(offsetX) <= alignmentStep) {
+                        playerX = doorWalkTargetX;
+                        doorWalkAligning = false;
+                        doorWalkRemaining = 0.75f;
+                        directionRow = 3;
+                        animationFrame = 0;
+                        lastFrameTime = now;
                     } else {
-                        playerX = activeRoom->bounds.x + 17.0f * activeRoom->scale;
-                        playerY = activeRoom->bounds.y + 51.0f * activeRoom->scale;
+                        playerX += std::copysign(alignmentStep, offsetX);
+                        directionRow = offsetX < 0.0f ? 2 : 1;
                     }
-                    doorWalkActive = false;
-                    doormatMessageShown = false;
+                } else {
+                    const bool walkingDownThroughDoor =
+                        doorTargetRoom == 2 || (currentRoom == 4 && doorTargetRoom == 3);
+                    if (doorWalkHorizontal) {
+                        directionRow = 1;
+                        playerX = std::min(activeRoom->bounds.x + activeRoom->bounds.w - playerWidth,
+                                           playerX + speed * deltaTime);
+                    } else if (walkingDownThroughDoor) {
+                        directionRow = 0;
+                        playerY = std::min(activeRoom->bounds.y + activeRoom->bounds.h - playerHeight,
+                                           playerY + speed * deltaTime);
+                    } else {
+                        directionRow = 3;
+                        playerY = std::max(activeRoom->bounds.y, playerY - speed * deltaTime);
+                    }
+                    doorWalkRemaining -= deltaTime;
+                    if (doorWalkRemaining <= 0.0f) {
+                        const int sourceRoom = currentRoom;
+                        currentRoom = doorTargetRoom;
+                        activeRoom = currentRoom == 0 ? &diningRoom
+                                    : currentRoom == 1 ? &bedroom
+                                    : currentRoom == 2 ? &outdoorCity
+                                    : currentRoom == 3 ? &outsideWorld
+                                    : currentRoom == 4 ? &nextIndoorRoom : &topYellowRoom;
+                        if (currentRoom == 0) {
+                            playerX = activeRoom->bounds.x +
+                                      (40.0f - playerWidth / (2.0f * activeRoom->scale)) * activeRoom->scale;
+                            playerY = activeRoom->bounds.y + 43.0f * activeRoom->scale;
+                        } else if (currentRoom == 1) {
+                            playerX = activeRoom->bounds.x +
+                                      (24.0f - playerWidth / (2.0f * activeRoom->scale)) * activeRoom->scale;
+                            playerY = activeRoom->bounds.y + 51.0f * activeRoom->scale;
+                        } else if (currentRoom == 2 && sourceRoom == 0) {
+                            playerX = activeRoom->bounds.x +
+                                      (citySpawn.centerX - playerWidth /
+                                                               (2.0f * activeRoom->scale)) *
+                                          activeRoom->scale;
+                            playerY = activeRoom->bounds.y +
+                                      citySpawn.footY * activeRoom->scale - playerHeight;
+                            directionRow = 0;
+                            cityExitMessageShown = false;
+                            cameraX = std::clamp(playerX + playerWidth * 0.5f - 800.0f / 2.0f,
+                                                 0.0f, activeRoom->bounds.w - 800.0f);
+                            cameraY = std::clamp(playerY + playerHeight * 0.5f - 600.0f / 2.0f,
+                                                 0.0f, activeRoom->bounds.h - 600.0f);
+                        } else if (currentRoom == 2 && sourceRoom != 5) {
+                            playerX = activeRoom->bounds.x + (280.0f - playerWidth /
+                                                                      (2.0f * activeRoom->scale)) *
+                                                              activeRoom->scale;
+                            playerY = activeRoom->bounds.y + 30.0f * activeRoom->scale - playerHeight;
+                            directionRow = 0;
+                            cameraX = 0.0f;
+                            cameraY = 0.0f;
+                        } else if (currentRoom == 3 && sourceRoom == 2) {
+                            playerX = activeRoom->bounds.x + (300.0f - playerWidth /
+                                                                      (2.0f * activeRoom->scale)) *
+                                                              activeRoom->scale;
+                            playerY = activeRoom->bounds.y + 1530.0f * activeRoom->scale -
+                                      playerHeight;
+                            directionRow = 3;
+                            cameraX = std::clamp(playerX + playerWidth * 0.5f - 400.0f,
+                                                 0.0f, activeRoom->bounds.w - 800.0f);
+                            cameraY = std::clamp(playerY + playerHeight * 0.5f - 300.0f,
+                                                 0.0f, activeRoom->bounds.h - 600.0f);
+                        } else if (currentRoom == 3) {
+                            playerX = activeRoom->bounds.x +
+                                      (outsideReturnDoorCenterX - playerWidth /
+                                                                       (2.0f * activeRoom->scale)) *
+                                          activeRoom->scale;
+                            playerY = activeRoom->bounds.y + 1450.0f * activeRoom->scale -
+                                      playerHeight;
+                            directionRow = 0;
+                            cameraX = std::clamp(playerX + playerWidth * 0.5f - 400.0f,
+                                                 0.0f, activeRoom->bounds.w - 800.0f);
+                            cameraY = std::clamp(playerY + playerHeight * 0.5f - 300.0f,
+                                                 0.0f, activeRoom->bounds.h - 600.0f);
+                        } else if (currentRoom == 4) {
+                            constexpr float entranceCenterX = 97.0f;
+                            constexpr float entranceFootY = 142.0f;
+                            playerX = activeRoom->bounds.x +
+                                      (entranceCenterX - playerWidth /
+                                                             (2.0f * activeRoom->scale)) *
+                                          activeRoom->scale;
+                            playerY = activeRoom->bounds.y + entranceFootY *
+                                                               activeRoom->scale -
+                                      playerHeight;
+                            directionRow = 3;
+                            cameraX = std::clamp(playerX + playerWidth * 0.5f - 400.0f,
+                                                 0.0f, activeRoom->bounds.w - 800.0f);
+                            cameraY = std::clamp(playerY + playerHeight * 0.5f - 300.0f,
+                                                 0.0f, activeRoom->bounds.h - 600.0f);
+                        } else if (currentRoom == 5 && sourceRoom == 2) {
+                            constexpr float entranceCenterX = 8.0f;
+                            constexpr float entranceFootY = 142.0f;
+                            playerX = activeRoom->bounds.x +
+                                      (entranceCenterX - playerWidth /
+                                                             (2.0f * activeRoom->scale)) *
+                                          activeRoom->scale;
+                            playerY = activeRoom->bounds.y + entranceFootY *
+                                                               activeRoom->scale -
+                                      playerHeight;
+                            directionRow = 0;
+                            cameraX = 0.0f;
+                            cameraY = std::clamp(playerY + playerHeight * 0.5f - 300.0f,
+                                                 0.0f, activeRoom->bounds.h - 600.0f);
+                        } else if (currentRoom == 2 && sourceRoom == 5) {
+                            playerX = activeRoom->bounds.x +
+                                      (topYellowExitCenterX - playerWidth /
+                                                                  (2.0f * activeRoom->scale)) *
+                                          activeRoom->scale;
+                            playerY = activeRoom->bounds.y + 96.0f * activeRoom->scale -
+                                      playerHeight;
+                            directionRow = 1;
+                            cameraX = std::clamp(playerX + playerWidth * 0.5f - 400.0f,
+                                                 0.0f, activeRoom->bounds.w - 800.0f);
+                            cameraY = std::clamp(playerY + playerHeight * 0.5f - 300.0f,
+                                                 0.0f, activeRoom->bounds.h - 600.0f);
+                        } else {
+                            constexpr float entranceCenterX = 97.0f;
+                            constexpr float entranceFootY = 142.0f;
+                            playerX = activeRoom->bounds.x +
+                                      (entranceCenterX - playerWidth /
+                                                             (2.0f * activeRoom->scale)) *
+                                          activeRoom->scale;
+                            playerY = activeRoom->bounds.y + entranceFootY *
+                                                               activeRoom->scale -
+                                      playerHeight;
+                            directionRow = 3;
+                            cameraX = std::clamp(playerX + playerWidth * 0.5f - 400.0f,
+                                                 0.0f, activeRoom->bounds.w - 800.0f);
+                            cameraY = std::clamp(playerY + playerHeight * 0.5f - 300.0f,
+                                                 0.0f, activeRoom->bounds.h - 600.0f);
+                        }
+                        if (sourceRoom == 2 && currentRoom == 0) {
+                            playerX = activeRoom->bounds.x +
+                                      (40.0f - playerWidth /
+                                                   (2.0f * activeRoom->scale)) *
+                                          activeRoom->scale;
+                            playerY = activeRoom->bounds.y +
+                                      110.0f * activeRoom->scale - playerHeight;
+                            directionRow = 3;
+                        }
+                        doorWalkActive = false;
+                        doorWalkHorizontal = false;
+                        doormatMessageShown = false;
+                    }
                 }
             } else {
             const float minX = activeRoom->bounds.x;
@@ -407,6 +870,79 @@ int main() {
                 const SDL_FRect footBox = {x + playerWidth * 0.2f,
                                            y + playerHeight * 0.78f,
                                            playerWidth * 0.6f, playerHeight * 0.22f};
+                if (!activeRoom->collisionMask.empty()) {
+                    const float localLeft =
+                        (footBox.x - activeRoom->bounds.x) / activeRoom->scale;
+                    const float localRight =
+                        (footBox.x + footBox.w - activeRoom->bounds.x) / activeRoom->scale;
+                    const float localTop =
+                        (footBox.y - activeRoom->bounds.y) / activeRoom->scale;
+                    const float localBottom =
+                        (footBox.y + footBox.h - activeRoom->bounds.y) / activeRoom->scale;
+                    const int firstX = std::max(
+                        0, static_cast<int>(std::floor(localLeft)));
+                    const int lastX = std::min(
+                        static_cast<int>(activeRoom->width) - 1,
+                        static_cast<int>(std::ceil(localRight)) - 1);
+                    const int firstY = std::max(
+                        0, static_cast<int>(std::floor(localTop)));
+                    const int lastY = std::min(
+                        static_cast<int>(activeRoom->height) - 1,
+                        static_cast<int>(std::ceil(localBottom)) - 1);
+                    for (int mapY = firstY; mapY <= lastY; ++mapY) {
+                        for (int mapX = firstX; mapX <= lastX; ++mapX) {
+                            const bool maskedCollision =
+                                activeRoom->collisionMask[static_cast<size_t>(mapY) *
+                                                            static_cast<size_t>(activeRoom->width) +
+                                                        static_cast<size_t>(mapX)];
+                            if (!maskedCollision) {
+                                continue;
+                            }
+
+                            bool atHouseDoor = false;
+                            if (currentRoom == 2) {
+                                const float pixelCenterX = static_cast<float>(mapX) + 0.5f;
+                                const float pixelCenterY = static_cast<float>(mapY) + 0.5f;
+                                for (const CitySpawn& houseDoor : citySpawns) {
+                                    const bool withinDoorWidth =
+                                        std::abs(pixelCenterX - houseDoor.centerX) <=
+                                        houseDoor.doorHalfWidth;
+                                    const bool withinDoorHeight =
+                                        pixelCenterY >= houseDoor.doorLineY - 4.0f &&
+                                        pixelCenterY <= houseDoor.footY + 2.0f;
+                                    if (withinDoorWidth && withinDoorHeight) {
+                                        atHouseDoor = true;
+                                        break;
+                                    }
+                                }
+                                const bool atTopYellowRightDoor =
+                                    std::abs(pixelCenterX - topYellowExitCenterX) <= 8.0f &&
+                                    pixelCenterY >= 74.0f && pixelCenterY <= 99.0f;
+                                atHouseDoor = atHouseDoor || atTopYellowRightDoor;
+                            }
+                            bool atFutureMapDoor = false;
+                            if (currentRoom == 3) {
+                                const float pixelCenterX = static_cast<float>(mapX) + 0.5f;
+                                const float pixelCenterY = static_cast<float>(mapY) + 0.5f;
+                                for (const float doorCenterX : futureMapDoorCentersX) {
+                                    const bool withinDoorWidth =
+                                        std::abs(pixelCenterX - doorCenterX) <=
+                                        futureMapDoorHalfWidth;
+                                    const bool withinDoorWall =
+                                        pixelCenterY >= futureMapDoorThresholdY - 2.0f &&
+                                        pixelCenterY <= futureMapDoorThresholdY + 5.0f;
+                                    if (withinDoorWidth && withinDoorWall) {
+                                        atFutureMapDoor = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!atHouseDoor && !atFutureMapDoor) {
+                                return true;
+                            }
+                        }
+                    }
+                }
                 for (const SDL_FRect& obstacle : activeRoom->obstacles) {
                     if (overlaps(footBox, toScreenRect(*activeRoom, obstacle))) {
                         return true;
@@ -414,6 +950,8 @@ int main() {
                 }
                 return false;
             };
+            const float previousPlayerX = playerX;
+            const float previousPlayerY = playerY;
             const float nextX = std::clamp(playerX + moveX * speed * deltaTime, minX, maxX);
             if (!collidesAt(nextX, playerY)) {
                 playerX = nextX;
@@ -427,36 +965,175 @@ int main() {
             const float playerFootY = playerY + playerHeight;
             const float localCenterX = (playerCenterX - activeRoom->bounds.x) / activeRoom->scale;
             const float localFootY = (playerFootY - activeRoom->bounds.y) / activeRoom->scale;
-            if (currentRoom == 1 && moveY < 0.0f && localCenterX >= 18.0f &&
-                localCenterX <= 30.0f && localFootY <= 50.0f) {
+            if (currentRoom == 1 && moveY < 0.0f && localCenterX >= 17.0f &&
+                localCenterX <= 31.0f && localFootY <= 50.0f) {
                 doorWalkActive = true;
                 doorTargetRoom = 0;
                 doorWalkRemaining = 0.75f;
-            } else if (currentRoom == 0 && moveY < 0.0f && localCenterX >= 35.0f &&
+                doorWalkTargetX = activeRoom->bounds.x +
+                                  (24.0f - playerWidth / (2.0f * activeRoom->scale)) *
+                                      activeRoom->scale;
+                doorWalkAligning = true;
+            } else if (currentRoom == 0 && moveY < 0.0f && localCenterX >= 33.0f &&
                        localCenterX <= 47.0f && localFootY <= 50.0f) {
                 doorWalkActive = true;
                 doorTargetRoom = 1;
                 doorWalkRemaining = 0.75f;
+                doorWalkTargetX = activeRoom->bounds.x +
+                                  (40.0f - playerWidth / (2.0f * activeRoom->scale)) *
+                                      activeRoom->scale;
+                doorWalkAligning = true;
             }
 
             const float updatedLocalX = (playerX + playerWidth * 0.5f - activeRoom->bounds.x) /
                                         activeRoom->scale;
             const float updatedLocalY = (playerY + playerHeight - activeRoom->bounds.y) /
                                         activeRoom->scale;
-            const bool onUnconnectedMat = currentRoom == 0 && updatedLocalX >= 10.0f &&
-                                          updatedLocalX <= 53.0f && updatedLocalY >= 119.0f;
+            const bool onUnconnectedMat = currentRoom == 0 && updatedLocalX >= 16.0f &&
+                                          updatedLocalX <= 48.0f && updatedLocalY >= 139.0f;
             if (onUnconnectedMat && !doormatMessageShown) {
-                interactionMessage = "This doorway is not connected yet.";
-                interactionMessageUntil = now + 2500;
+                doorWalkActive = true;
+                doorWalkAligning = false;
+                doorTargetRoom = 2;
+                doorWalkRemaining = 0.3f;
                 doormatMessageShown = true;
             } else if (!onUnconnectedMat) {
                 doormatMessageShown = false;
             }
-            }
-            if (std::abs(moveY) >= std::abs(moveX)) directionRow = moveY < 0.0f ? 3 : 0;
-            else directionRow = moveX < 0.0f ? 2 : 1;
 
-            const Uint64 frameDuration = doorWalkActive ? 250 : (isRunning ? 90 : 150);
+            if (currentRoom == 2) {
+                const float cityCenterX =
+                    (playerX + playerWidth * 0.5f - activeRoom->bounds.x) / activeRoom->scale;
+                const float cityFootY =
+                    (playerY + playerHeight - activeRoom->bounds.y) / activeRoom->scale;
+                const float previousCityFootY =
+                    (previousPlayerY + playerHeight - activeRoom->bounds.y) /
+                    activeRoom->scale;
+                const bool crossedTopYellowEntrance =
+                    moveY < 0.0f &&
+                    std::abs(cityCenterX - topYellowEntranceCenterX) <= 8.0f &&
+                    previousCityFootY > 78.0f && cityFootY <= 78.0f;
+                if (crossedTopYellowEntrance) {
+                    doorWalkActive = true;
+                    doorWalkAligning = false;
+                    doorWalkHorizontal = false;
+                    doorTargetRoom = 5;
+                    doorWalkRemaining = 0.35f;
+                } else if (moveY < 0.0f &&
+                    std::abs(cityCenterX - citySpawn.centerX) <= citySpawn.doorHalfWidth &&
+                    previousCityFootY > citySpawn.doorLineY &&
+                    cityFootY <= citySpawn.doorLineY) {
+                    doorWalkActive = true;
+                    doorWalkAligning = false;
+                    doorTargetRoom = 0;
+                    doorWalkRemaining = 0.35f;
+                }
+                const bool atNorthPath = playerY <= activeRoom->bounds.y &&
+                                         cityCenterX >= 256.0f && cityCenterX <= 304.0f;
+                const bool atWestPath = playerX <= activeRoom->bounds.x &&
+                                        cityFootY >= 116.0f && cityFootY <= 152.0f;
+                const bool atEastPath =
+                    playerX >= activeRoom->bounds.x + activeRoom->bounds.w - playerWidth &&
+                    cityFootY >= 116.0f && cityFootY <= 152.0f;
+                const bool atSouthPath =
+                    playerY >= activeRoom->bounds.y + activeRoom->bounds.h - playerHeight &&
+                    cityCenterX >= 256.0f && cityCenterX <= 304.0f;
+                if ((atNorthPath || atWestPath || atEastPath || atSouthPath) &&
+                    !cityExitMessageShown) {
+                    interactionMessage = atNorthPath
+                                             ? "The northern route leads to the next area."
+                                             : "This is not the way to the DMV.";
+                    interactionMessageUntil = now + 2500;
+                    cityExitMessageShown = true;
+                } else if (!atNorthPath && !atWestPath && !atEastPath && !atSouthPath) {
+                    cityExitMessageShown = false;
+                }
+                if (atNorthPath && moveY < 0.0f) {
+                    doorWalkActive = true;
+                    doorWalkAligning = false;
+                    doorTargetRoom = 3;
+                    doorWalkRemaining = 0.35f;
+                }
+            } else if (currentRoom == 3) {
+                const float worldCenterX =
+                    (playerX + playerWidth * 0.5f - activeRoom->bounds.x) /
+                    activeRoom->scale;
+                const float worldFootY =
+                    (playerY + playerHeight - activeRoom->bounds.y) / activeRoom->scale;
+                const float previousWorldFootY =
+                    (previousPlayerY + playerHeight - activeRoom->bounds.y) /
+                    activeRoom->scale;
+                bool crossedFutureMapDoor = false;
+                if (moveY < 0.0f && previousWorldFootY > futureMapDoorThresholdY &&
+                    worldFootY <= futureMapDoorThresholdY) {
+                    for (const float doorCenterX : futureMapDoorCentersX) {
+                        if (std::abs(worldCenterX - doorCenterX) <= futureMapDoorHalfWidth) {
+                            crossedFutureMapDoor = true;
+                            break;
+                        }
+                    }
+                }
+                if (crossedFutureMapDoor) {
+                    outsideReturnDoorCenterX =
+                        std::abs(worldCenterX - futureMapDoorCentersX[0]) <=
+                                std::abs(worldCenterX - futureMapDoorCentersX[1])
+                            ? futureMapDoorCentersX[0]
+                            : futureMapDoorCentersX[1];
+                    doorWalkActive = true;
+                    doorWalkAligning = false;
+                    doorTargetRoom = 4;
+                    doorWalkRemaining = 0.35f;
+                }
+                const bool atSouthTrailExit =
+                    playerY >= activeRoom->bounds.y + activeRoom->bounds.h - playerHeight &&
+                    worldCenterX >= 260.0f && worldCenterX <= 340.0f;
+                if (atSouthTrailExit && moveY > 0.0f) {
+                    doorWalkActive = true;
+                    doorWalkAligning = false;
+                    doorTargetRoom = 2;
+                    doorWalkRemaining = 0.35f;
+                }
+            } else if (currentRoom == 4) {
+                const float roomCenterX =
+                    (playerX + playerWidth * 0.5f - activeRoom->bounds.x) /
+                    activeRoom->scale;
+                const float roomFootY =
+                    (playerY + playerHeight - activeRoom->bounds.y) / activeRoom->scale;
+                const float previousRoomFootY =
+                    (previousPlayerY + playerHeight - activeRoom->bounds.y) /
+                    activeRoom->scale;
+                const bool crossedEntranceMat =
+                    moveY > 0.0f && previousRoomFootY < 142.0f && roomFootY >= 142.0f &&
+                    roomCenterX >= 80.0f && roomCenterX <= 114.0f;
+                if (crossedEntranceMat) {
+                    doorWalkActive = true;
+                    doorWalkAligning = false;
+                    doorWalkHorizontal = false;
+                    doorTargetRoom = 3;
+                    doorWalkRemaining = 0.35f;
+                }
+            } else if (currentRoom == 5) {
+                const float roomCenterX =
+                    (playerX + playerWidth * 0.5f - activeRoom->bounds.x) /
+                    activeRoom->scale;
+                const float previousRoomCenterX =
+                    (previousPlayerX + playerWidth * 0.5f - activeRoom->bounds.x) /
+                    activeRoom->scale;
+                const float roomFootY =
+                    (playerY + playerHeight - activeRoom->bounds.y) / activeRoom->scale;
+                if (moveX > 0.0f && previousRoomCenterX < 128.0f &&
+                    roomCenterX >= 128.0f && roomFootY >= 136.0f) {
+                    doorWalkActive = true;
+                    doorWalkAligning = false;
+                    doorWalkHorizontal = true;
+                    doorTargetRoom = 2;
+                    doorWalkRemaining = 0.35f;
+                }
+            }
+            }
+            const Uint64 frameDuration = doorWalkActive && !doorWalkAligning
+                                             ? 250
+                                             : (isRunning ? 90 : 150);
             if (now - lastFrameTime >= frameDuration) {
                 animationFrame = (animationFrame + 1) % 3;
                 lastFrameTime = now;
@@ -466,17 +1143,74 @@ int main() {
             lastFrameTime = now;
         }
 
+        if (currentRoom == 2 || currentRoom == 3 || currentRoom == 4 || currentRoom == 5) {
+            constexpr float leftThreshold = 800.0f / 3.0f;
+            constexpr float rightThreshold = 800.0f * 2.0f / 3.0f;
+            constexpr float topThreshold = 600.0f / 3.0f;
+            constexpr float bottomThreshold = 600.0f * 2.0f / 3.0f;
+            const float screenPlayerX = playerX + playerWidth * 0.5f - cameraX;
+            const float screenPlayerY = playerY + playerHeight * 0.5f - cameraY;
+            if (screenPlayerX < leftThreshold) {
+                cameraX = std::clamp(playerX + playerWidth * 0.5f - leftThreshold, 0.0f,
+                                     activeRoom->bounds.w - 800.0f);
+            } else if (screenPlayerX > rightThreshold) {
+                cameraX = std::clamp(playerX + playerWidth * 0.5f - rightThreshold, 0.0f,
+                                     activeRoom->bounds.w - 800.0f);
+            }
+            if (screenPlayerY < topThreshold) {
+                cameraY = std::clamp(playerY + playerHeight * 0.5f - topThreshold, 0.0f,
+                                     activeRoom->bounds.h - 600.0f);
+            } else if (screenPlayerY > bottomThreshold) {
+                cameraY = std::clamp(playerY + playerHeight * 0.5f - bottomThreshold, 0.0f,
+                                     activeRoom->bounds.h - 600.0f);
+            }
+        } else {
+            cameraX = 0.0f;
+            cameraY = 0.0f;
+        }
+
         SDL_SetRenderDrawColor(renderer, 25, 30, 45, 255);
         SDL_RenderClear(renderer);
-        SDL_RenderTexture(renderer, activeRoom->texture, nullptr, &activeRoom->bounds);
+        SDL_FRect mapDestination = activeRoom->bounds;
+        mapDestination.x -= cameraX;
+        mapDestination.y -= cameraY;
+        SDL_RenderTexture(renderer, activeRoom->texture, nullptr, &mapDestination);
         const int animationStartX = isRunning ? runStartX : walkStartX;
         const SDL_FRect sourceRect = {
             static_cast<float>(animationStartX + animationFrame * frameColumnStride),
             static_cast<float>(89 + directionRow * frameHeight),
             static_cast<float>(frameWidth), static_cast<float>(frameHeight)
         };
-        const SDL_FRect playerRect = {playerX, playerY, playerWidth, playerHeight};
+        const SDL_FRect playerRect = {playerX - cameraX, playerY - cameraY,
+                          playerWidth, playerHeight};
         SDL_RenderTexture(renderer, sprite, &sourceRect, &playerRect);
+        if (currentRoom == 3) {
+            const float mapPlayerX =
+                (playerX + playerWidth * 0.5f - outsideWorld.bounds.x) / outsideWorld.scale;
+            const float mapPlayerFootY =
+                (playerY + playerHeight - outsideWorld.bounds.y) / outsideWorld.scale;
+            if (mapPlayerX >= 140.0f && mapPlayerX <= 550.0f &&
+                mapPlayerFootY >= 595.0f && mapPlayerFootY <= 650.0f) {
+                const SDL_FRect bridgeDestination = {
+                    outsideWorld.bounds.x + bridgeForegroundCrop.x * outsideWorld.scale - cameraX,
+                    outsideWorld.bounds.y + bridgeForegroundCrop.y * outsideWorld.scale - cameraY,
+                    bridgeForegroundCrop.w * outsideWorld.scale,
+                    bridgeForegroundCrop.h * outsideWorld.scale};
+                SDL_RenderTexture(renderer, bridgeForegroundTexture, nullptr,
+                                  &bridgeDestination);
+            }
+        }
+        if (currentRoom == 0) {
+            const SDL_FRect stairForegroundSource = {28.0f, 0.0f, 24.0f, 29.0f};
+            const SDL_FRect stairForegroundDest = toScreenRect(diningRoom, stairForegroundSource);
+            SDL_RenderTexture(renderer, diningRoom.texture, &stairForegroundSource,
+                              &stairForegroundDest);
+        } else if (currentRoom == 1) {
+            const SDL_FRect stairForegroundSource = {12.0f, 0.0f, 24.0f, 29.0f};
+            const SDL_FRect stairForegroundDest = toScreenRect(bedroom, stairForegroundSource);
+            SDL_RenderTexture(renderer, bedroom.texture, &stairForegroundSource,
+                              &stairForegroundDest);
+        }
 
         if (menuMode != MenuMode::None) {
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, 170);
@@ -498,10 +1232,8 @@ int main() {
                 drawButton(renderer, buttons[index], index == selectedButton);
             }
         } else {
-            SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
-            SDL_RenderDebugText(renderer, 12.0f, 12.0f, "WASD / Arrows: Move   Shift: Run");
-            SDL_RenderDebugText(renderer, 12.0f, 28.0f, "Tab: Inventory   Esc: Pause   E: Interact");
             if (now < interactionMessageUntil) {
+                SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
                 SDL_RenderDebugText(renderer, 12.0f, 560.0f, interactionMessage.c_str());
             }
         }
@@ -510,6 +1242,11 @@ int main() {
 
     SDL_DestroyTexture(diningRoomTexture);
     SDL_DestroyTexture(bedroomTexture);
+    SDL_DestroyTexture(nextIndoorRoomTexture);
+    SDL_DestroyTexture(topYellowRoomTexture);
+    SDL_DestroyTexture(outdoorCityTexture);
+    SDL_DestroyTexture(outsideMapTexture);
+    SDL_DestroyTexture(bridgeForegroundTexture);
     SDL_DestroyTexture(sprite);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
