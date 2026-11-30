@@ -283,11 +283,41 @@ int main() {
     bool doorWalkActive = false;
     float doorWalkRemaining = 0.0f;
     int doorTargetRoom = 0;
+    //286-193 & 299-207 AI
+    const std::vector<std::string> prologuePages = {
+        "In life, only three things are promised",
+        "Birth...",
+        "Death...",
+        "And the DMV.",
+        "Luckly for me, I missed my registration renewal date",
+        "I'll need to go to the DMV to get eveything sorted out",
+    };
+    int prologuePage = 0;
+    bool showingPrologue = true;
+    int prologueVisibleCharacters = 0;
+    constexpr Uint64 prologueCharacterDelay = 35;
+    Uint64 nextPrologueCharacterTime = SDL_GetTicks();
 
     while (running) {
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) {
                 running = false;
+            } else if (showingPrologue) {
+                const bool advancePrologue =
+                    event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                    (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat);
+                if (advancePrologue) {
+                    const std::string& currentPage = prologuePages[prologuePage];
+                    if (prologueVisibleCharacters < static_cast<int>(currentPage.size())) {
+                        prologueVisibleCharacters = static_cast<int>(currentPage.size());
+                    } else if (prologuePage + 1 < static_cast<int>(prologuePages.size())) {
+                        ++prologuePage;
+                        prologueVisibleCharacters = 0;
+                        nextPrologueCharacterTime = SDL_GetTicks();
+                    } else {
+                        showingPrologue = false;
+                    }
+                }
             } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
                 mouseX = event.motion.x;
                 mouseY = event.motion.y;
@@ -356,6 +386,29 @@ int main() {
                     selectedButton = 0;
                 }
             }
+        }
+//390- 412 AI
+        if (showingPrologue) {
+            const std::string& currentPage = prologuePages[prologuePage];
+            const int pageLength = static_cast<int>(currentPage.size());
+            const Uint64 now = SDL_GetTicks();
+            while (prologueVisibleCharacters < pageLength &&
+                   now >= nextPrologueCharacterTime) {
+                ++prologueVisibleCharacters;
+                nextPrologueCharacterTime += prologueCharacterDelay;
+            }
+            const std::string visibleText = currentPage.substr(0, prologueVisibleCharacters);
+
+            SDL_SetRenderDrawColor(renderer, 25, 30, 45, 255);
+            SDL_RenderClear(renderer);
+            SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
+            SDL_RenderDebugText(renderer, 64.0f, 280.0f, visibleText.c_str());
+            const char* prompt = prologueVisibleCharacters < pageLength
+                                     ? "Any button to reveal the rest..."
+                                     : "Any button to continue...";
+            SDL_RenderDebugText(renderer, 64.0f, 560.0f, prompt);
+            SDL_RenderPresent(renderer);
+            continue;
         }
 
         const Uint64 now = SDL_GetTicks();
