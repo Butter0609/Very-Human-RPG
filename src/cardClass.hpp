@@ -132,7 +132,7 @@ card defend{"defend",0,2};
 card clear{"purify",0,1,status::CLEAR,1,0};
 card regen{"regenerate",0,1,status::REGENERATION};
 
-//Lines 117 - 131 save for line 126 are AI generated
+//Lines 136 - 150 save for line 145 are AI generated
 card venomStrike{"venom strike",1,0,status::POISON};
 card strongAttack{"strong attack",2,0};
 card heavyAttack{"heavy attack",4,0,status::POISON,1,2};
