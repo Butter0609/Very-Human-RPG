@@ -10,7 +10,7 @@
 #include <ctime>   
 using namespace std;
 
-const int PLAYER_MAX_HAND_SIZE = 5;
+const int PLAYER_MAX_HAND_SIZE = 4;
 const int PLAYER_MAX_HEALTH = 10;
 const int PLAYER_MAX_STAMINA = 3;
 
@@ -28,6 +28,7 @@ struct card{
     status effect = status::NONE;
     float atkBuff = 1;
     int cost = 1;
+    string description{};
 };
 
 struct item{
@@ -125,21 +126,21 @@ void enemyAttack(actor &enemy,actor &player,bool random = true){
 }
 
 
-card poison{"poison",0,0,status::POISON};
-card attack{"attack",1,0};
-card buffAttack{"buff",0,0,status::NONE,1.5};
-card defend{"defend",0,2};
-card clear{"purify",0,1,status::CLEAR,1,0};
-card regen{"regenerate",0,1,status::REGENERATION};
+card poison{"Toxic Jab",0,0,status::POISON,1,1,"Leaves poison"};
+card attack{"Quick Jab",1,0,status::NONE,1,1,"Fast, direct hit"};
+card buffAttack{"Pep Talk",0,0,status::NONE,1.5,1,"Hits harder next"};
+card defend{"Brace",0,2,status::NONE,1,1,"Block incoming harm"};
+card clear{"Clear Head",0,1,status::CLEAR,1,0,"Shake off poison"};
+card regen{"Second Wind",0,1,status::REGENERATION,1,1,"Restores health"};
 
 //Lines 117 - 131 save for line 126 are AI generated
-card venomStrike{"venom strike",1,0,status::POISON};
-card strongAttack{"strong attack",2,0};
-card heavyAttack{"heavy attack",4,0,status::POISON,1,2};
-card fortifiedStrike{"fortified strike",3,2};
-card empower{"empower",0,0,status::NONE};
-card fortify{"fortify",0,5};
-card bossBuff{"battle frenzy",0,0,status::NONE,2.5,3};
+card venomStrike{"Venom Strike",1,0,status::POISON,1,1,"Poisons foe"};
+card strongAttack{"Heavy Hit",2,0,status::NONE,1,1,"A stronger punch"};
+card heavyAttack{"Risky Smash",4,0,status::POISON,1,2,"Big, costly hit"};
+card fortifiedStrike{"Counterpunch",3,2,status::NONE,1,1,"Hit and brace"};
+card empower{"Gather Strength",0,0,status::NONE,1,1,"Raise attack"};
+card fortify{"Iron Guard",0,5,status::NONE,1,1,"Heavy defense"};
+card bossBuff{"Battle Frenzy",0,0,status::NONE,2.5,3,"Power surges"};
 
 //Enemies have no need for a pool as they don't discard cards after use
 actor firstEnemy{"Discord Mod",{attack,attack,defend,defend},5,1,0,status::NONE,false,{}};

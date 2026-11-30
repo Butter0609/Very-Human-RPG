@@ -15,7 +15,7 @@
 // except for the SDL initialization code 
 
 namespace {
-enum class MenuMode { None, Inventory, Pause };
+enum class MenuMode { None, Inventory, Pause, Deck };
 
 struct MenuButton {
     SDL_FRect bounds;
@@ -179,6 +179,41 @@ NpcSprite createNpcTexture(SDL_Renderer* renderer, const std::string& path) {
     SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
     SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
     return {texture, frameWidth, frameHeight, verticalFrames};
+}
+
+SDL_Texture* createCarTexture(SDL_Renderer* renderer, const std::string& path) {
+    SDL_Surface* surface = SDL_LoadBMP(path.c_str());
+    if (!surface) {
+        std::cerr << "Couldn't load car sprites: " << SDL_GetError() << '\n';
+        return nullptr;
+    }
+
+    SDL_Surface* rgbaSurface = SDL_ConvertSurface(surface, SDL_PIXELFORMAT_RGBA32);
+    SDL_DestroySurface(surface);
+    if (!rgbaSurface || !SDL_LockSurface(rgbaSurface)) {
+        std::cerr << "Couldn't prepare car sprites: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(rgbaSurface);
+        return nullptr;
+    }
+    for (int y = 0; y < rgbaSurface->h; ++y) {
+        auto* pixel = static_cast<Uint8*>(rgbaSurface->pixels) + y * rgbaSurface->pitch;
+        for (int x = 0; x < rgbaSurface->w; ++x, pixel += 4) {
+            if (pixel[0] == 128 && pixel[1] == 128 && pixel[2] == 128) {
+                pixel[3] = 0;
+            }
+        }
+    }
+    SDL_UnlockSurface(rgbaSurface);
+
+    SDL_Texture* texture = SDL_CreateTextureFromSurface(renderer, rgbaSurface);
+    SDL_DestroySurface(rgbaSurface);
+    if (!texture) {
+        std::cerr << "Couldn't create car texture: " << SDL_GetError() << '\n';
+        return nullptr;
+    }
+    SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
+    return texture;
 }
 
 SDL_Texture* createMapTexture(SDL_Renderer* renderer, SDL_Surface* atlas,
@@ -538,12 +573,20 @@ std::vector<MenuButton> getMenuButtons(MenuMode mode) {
     if (mode == MenuMode::Pause) {
         return {{{270.0f, 245.0f, 260.0f, 42.0f}, "Resume"},
                 {{270.0f, 299.0f, 260.0f, 42.0f}, "Inventory"},
-                {{270.0f, 353.0f, 260.0f, 42.0f}, "Quit"}};
+                {{270.0f, 353.0f, 260.0f, 42.0f}, "Build Deck"},
+                {{270.0f, 407.0f, 260.0f, 42.0f}, "Quit"}};
     }
     if (mode == MenuMode::Inventory) {
-        return {{{270.0f, 390.0f, 260.0f, 42.0f}, "Close"}};
+        return {{{270.0f, 320.0f, 260.0f, 42.0f}, "Build Deck"},
+                {{270.0f, 390.0f, 260.0f, 42.0f}, "Close"}};
     }
     return {};
+}
+
+SDL_FRect deckCardBounds(size_t index, float scroll) {
+    return {60.0f + static_cast<float>(index % 2) * 340.0f,
+            126.0f + static_cast<float>(index / 2) * 64.0f - scroll,
+            320.0f, 56.0f};
 }
 
 bool contains(const SDL_FRect& rect, float x, float y) {
@@ -749,6 +792,8 @@ int runGame() {
     }
     const string npc7Path = string(basePath) + "assets/NPC7sprite.bmp";
     NpcSprite npc7Sprite = createNpcTexture(renderer, npc7Path);
+    const string carPath = string(basePath) + "assets/cars.bmp";
+    SDL_Texture* carTexture = createCarTexture(renderer, carPath);
     const SDL_Rect diningRoomCrop = {576, 24, 176, 144};
     const SDL_Rect bedroomCrop = {800, 24, 144, 144};
         const SDL_Rect nextIndoorRoomCrop = {568, 306, 368, 162};
@@ -841,7 +886,7 @@ int runGame() {
     const bool missingNpc = npc7Sprite.texture == nullptr || std::any_of(
         npcSprites.begin(), npcSprites.end(),
         [](const NpcSprite& npc) { return npc.texture == nullptr; });
-    if (missingNpc || !diningRoomTexture || !bedroomTexture || !nextIndoorRoomTexture ||
+    if (missingNpc || !carTexture || !diningRoomTexture || !bedroomTexture || !nextIndoorRoomTexture ||
         nextIndoorCollisionMask.empty() || !topYellowRoomTexture ||
         topYellowRoomCollisionMask.empty() || !redWorkroomTexture ||
         redWorkroomCollisionMask.empty() || !outdoorCityTexture ||
@@ -860,6 +905,7 @@ int runGame() {
             SDL_DestroyTexture(npc.texture);
         }
         SDL_DestroyTexture(npc7Sprite.texture);
+        SDL_DestroyTexture(carTexture);
         SDL_DestroyTexture(sprite);
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
@@ -870,6 +916,7 @@ int runGame() {
     SDL_Event event;
     bool running = true;
     bool gameRestartRequested = false;
+    bool gameWon = false;
     constexpr float playerWidth = 52.0f;
     constexpr float playerHeight = 108.0f;
     constexpr float mapScale = 4.0f;
@@ -906,6 +953,8 @@ int runGame() {
     }};
     const SDL_FRect redRoomNpcBounds{28.0f, 66.0f, 16.0f, 21.0f};
     NpcPlacement counterNpc{{87.0f, 48.0f, 16.0f, 21.0f}, 5, 0};
+    NpcPlacement drivingExaminer{{492.0f, 1467.0f, 16.0f, 21.0f}, 5, 0};
+    const SDL_FRect drivingExamFinishArea{430.0f, 1435.0f, 110.0f, 75.0f};
     enum class NpcFacing { Front, Back, Left, Right };
     const std::array<std::array<int, 4>, 6> npcFacingFrames = {{
         {{0, 2, 1, 3}},
@@ -936,6 +985,16 @@ int runGame() {
                   {12.0f, 32.0f, 4.0f, 13.0f},
                   {32.0f, 32.0f, 4.0f, 13.0f},
                   {130.0f, 48.0f, 14.0f, 15.0f}}};
+    struct CardPickup {
+        SDL_FRect bounds;
+        card reward;
+        bool collected = false;
+    };
+    std::vector<CardPickup> bedroomCardPickups = {
+        {{81.0f, 92.0f, 12.0f, 10.0f}, fortifiedStrike},
+        {{82.0f, 117.0f, 12.0f, 10.0f}, clear},
+        {{99.0f, 116.0f, 12.0f, 10.0f}, venomStrike},
+    };
     Room nextIndoorRoom{nextIndoorRoomTexture,
                         {0.0f, 0.0f, nextIndoorRoomCrop.w * mapScale,
                          nextIndoorRoomCrop.h * mapScale},
@@ -991,12 +1050,22 @@ int runGame() {
     constexpr float futureMapDoorHalfWidth = 9.0f;
     const std::array<float, 2> futureMapDoorCentersX = {272.0f, 321.0f};
     float outsideReturnDoorCenterX = futureMapDoorCentersX[0];
+    const SDL_FRect drivingCarSource{97.0f, 159.0f, 65.0f, 34.0f};
+    const float drivingCarWidth = playerWidth * 1.1f;
+    const float drivingCarHeight =
+        drivingCarWidth * drivingCarSource.h / drivingCarSource.w;
+    SDL_FRect drivingCarBounds{355.0f * mapScale, 120.0f * mapScale,
+                               drivingCarWidth, drivingCarHeight};
+    double drivingCarAngle = 180.0;
+    bool playerInCar = false;
     int currentRoom = 1;
     Room* activeRoom = &bedroom;
     float playerX = bedroom.bounds.x + 93.0f * mapScale;
     float playerY = bedroom.bounds.y + 75.0f * mapScale;
     constexpr float walkSpeed = 150.0f;
-    constexpr float runSpeed = 270.0f;
+    constexpr float runSpeed = walkSpeed * 2.4f;
+    constexpr float drivingSpeed = walkSpeed * 2.0f;
+    constexpr float drivingRunSpeed = drivingSpeed * 1.5f;
     constexpr int frameWidth = 16;
     constexpr int frameHeight = 33;
     constexpr int frameColumnStride = 17;
@@ -1018,17 +1087,29 @@ int runGame() {
     bool dmvAwaitingGrade = false;
     bool dmvGradingComplete = false;
     bool drivingTest = false;
+    bool drivingExamPassed = false;
+    bool driversLicenseObtained = false;
     actor dmvPlayer;
     dmvPlayer.name = "player";
     dmvPlayer.health = PLAYER_MAX_HEALTH;
     dmvPlayer.player = true;
     dmvPlayer.pool = {
         poison, poison, attack, attack, attack, attack, attack,
-        defend, defend, defend, buffAttack
+        defend, defend, defend, buffAttack, regen
     };
+    std::vector<card> cardCollection = dmvPlayer.pool;
+    std::vector<bool> selectedBattleCards(cardCollection.size(), false);
+    for (size_t index = 0;
+         index < std::min(cardCollection.size(),
+                          static_cast<size_t>(PLAYER_MAX_HAND_SIZE));
+         ++index) {
+        selectedBattleCards[index] = true;
+    }
     std::vector<item> playerInventory = {
-        {"Driver's License", 5, 0, false, "Restores 5 health."},
-        {"Library Card", 0, 2, false, "Restores 2 stamina."}
+        {"First Aid Kit", 5, 0, false, "Restores 5 health."},
+        {"Library Card", 0, 2, false, "Restores 2 stamina."},
+        {"Protein Bar", 3, 0, false, "Restores 3 health."},
+        {"Energy Drink", 0, 2, false, "Restores 2 stamina."}
     };
     bool doormatMessageShown = false;
     bool cityExitMessageShown = false;
@@ -1037,14 +1118,86 @@ int runGame() {
     bool dmvQuizOpen = false;
     bool dmvQuizCompleted = false;
     bool dmvQuizPassed = false;
+    int dmvQuizSecretKeyCount = 0;
     bool npcDialogueActive = false;
+    bool npcDialogueStartsBattle = false;
+    bool drivingLicenseRewardPending = false;
     const std::vector<DialogueLine>* activeNpcDialogue = nullptr;
     size_t activeNpcDialogueLine = 0;
     size_t activeNpcDialogueNpc = 0;
+    int selectedCollectionCard = 0;
+    float deckMenuScroll = 0.0f;
+    std::string deckMenuMessage = "Select up to four cards for your battle deck.";
+    int selectedGameOverButton = 0;
+    std::string gameOverMessage;
+    const SDL_FRect deckCardViewport{60.0f, 122.0f, 680.0f, 354.0f};
+    const SDL_FRect deckDoneButton{600.0f, 510.0f, 140.0f, 42.0f};
+    const SDL_FRect gameOverRestartButton{220.0f, 370.0f, 160.0f, 50.0f};
+    const SDL_FRect gameOverQuitButton{420.0f, 370.0f, 160.0f, 50.0f};
+    auto addCardToCollection = [&](const card& newCard) {
+        cardCollection.push_back(newCard);
+        selectedBattleCards.push_back(false);
+    };
+    auto beginNpcDialogue = [&](const std::vector<DialogueLine>& dialogue,
+                                bool startsBattle) {
+        activeNpcDialogue = &dialogue;
+        activeNpcDialogueLine = 0;
+        npcDialogueActive = true;
+        npcDialogueStartsBattle = startsBattle;
+        interactionMessageUntil = 0;
+    };
+    auto toggleDeckCard = [&](size_t index) {
+        if (index >= selectedBattleCards.size()) return;
+        const int selectedCount = static_cast<int>(std::count(
+            selectedBattleCards.begin(), selectedBattleCards.end(), true));
+        if (selectedBattleCards[index]) {
+            if (selectedCount == 1) {
+                deckMenuMessage = "Keep at least one card in your deck.";
+                return;
+            }
+            selectedBattleCards[index] = false;
+            deckMenuMessage = "Card removed from your battle deck.";
+        } else if (selectedCount >= PLAYER_MAX_HAND_SIZE) {
+            deckMenuMessage = "Your battle deck can contain only four cards.";
+        } else {
+            selectedBattleCards[index] = true;
+            deckMenuMessage = "Card added to your battle deck.";
+        }
+    };
+    auto selectedBattleDeck = [&]() {
+        std::vector<card> deck;
+        for (size_t index = 0; index < cardCollection.size(); ++index) {
+            if (selectedBattleCards[index]) deck.push_back(cardCollection[index]);
+        }
+        return deck;
+    };
+    auto deckMenuMaxScroll = [&]() {
+        const float rowCount =
+            static_cast<float>((cardCollection.size() + 1) / 2);
+        return std::max(0.0f, rowCount * 64.0f -
+                                  (deckCardViewport.h - 4.0f));
+    };
+    auto keepSelectedDeckCardVisible = [&]() {
+        if (cardCollection.empty()) return;
+        const float cardTop =
+            126.0f + static_cast<float>(selectedCollectionCard / 2) * 64.0f;
+        const float cardBottom = cardTop + 56.0f;
+        if (cardTop < deckMenuScroll + deckCardViewport.y) {
+            deckMenuScroll = cardTop - deckCardViewport.y;
+        } else if (cardBottom > deckMenuScroll + deckCardViewport.y +
+                                   deckCardViewport.h) {
+            deckMenuScroll = cardBottom - deckCardViewport.y -
+                             deckCardViewport.h;
+        }
+        deckMenuScroll = std::clamp(deckMenuScroll, 0.0f,
+                                    deckMenuMaxScroll());
+    };
     QueueBattleState queueBattle;
     int dmvQuizScore = 0;
     std::array<int, 10> dmvQuizAnswers;
     dmvQuizAnswers.fill(-1);
+    int dmvQuizFocusedQuestion = 0;
+    int dmvQuizFocusedChoice = 0;
     float dmvQuizScroll = 0.0f;
     std::string dmvQuizHint = "Select one answer for each question.";
     const SDL_FRect dmvQuizPanel{34.0f, 18.0f, 732.0f, 564.0f};
@@ -1053,6 +1206,62 @@ int runGame() {
     constexpr float dmvQuizQuestionHeight = 124.0f;
     const float dmvQuizMaxScroll =
         dmvQuizQuestionHeight * dmvQuizQuestions.size() - dmvQuizViewport.h;
+    auto queueDmvQuizForGrading = [&]() {
+        dmvQuizCompleted = true;
+        dmvAwaitingGrade = true;
+        dmvGradingComplete = false;
+        dmvQuizOpen = false;
+        interactionMessage = "Please come over so I can grade the test.";
+        interactionMessageUntil = SDL_GetTicks() + 6000;
+    };
+    auto submitDmvQuiz = [&]() {
+        const bool allAnswered = std::all_of(
+            dmvQuizAnswers.begin(), dmvQuizAnswers.end(),
+            [](int answer) { return answer >= 0; });
+        if (!allAnswered) {
+            dmvQuizHint = "Please answer all 10 questions before finishing.";
+            return;
+        }
+
+        dmvQuizScore = 0;
+        for (size_t index = 0; index < dmvQuizAnswers.size(); ++index) {
+            if (dmvQuizAnswers[index] == dmvQuizQuestions[index].correctAnswer) {
+                ++dmvQuizScore;
+            }
+        }
+        dmvQuizPassed = dmvQuizScore >= 7;
+        queueDmvQuizForGrading();
+    };
+    auto keepFocusedQuizQuestionVisible = [&]() {
+        const float questionTop = static_cast<float>(dmvQuizFocusedQuestion) *
+                                  dmvQuizQuestionHeight;
+        if (questionTop < dmvQuizScroll) {
+            dmvQuizScroll = questionTop;
+        } else if (questionTop + dmvQuizQuestionHeight >
+                   dmvQuizScroll + dmvQuizViewport.h) {
+            dmvQuizScroll = questionTop + dmvQuizQuestionHeight -
+                            dmvQuizViewport.h;
+        }
+        dmvQuizScroll = std::clamp(dmvQuizScroll, 0.0f, dmvQuizMaxScroll);
+    };
+    auto advanceToNextUnansweredQuizQuestion = [&]() {
+        for (size_t offset = 1; offset <= dmvQuizAnswers.size(); ++offset) {
+            const size_t index =
+                (static_cast<size_t>(dmvQuizFocusedQuestion) + offset) %
+                dmvQuizAnswers.size();
+            if (dmvQuizAnswers[index] < 0) {
+                dmvQuizFocusedQuestion = static_cast<int>(index);
+                keepFocusedQuizQuestionVisible();
+                return;
+            }
+        }
+    };
+    auto answerFocusedQuizQuestion = [&](int choice) {
+        dmvQuizFocusedChoice = choice;
+        dmvQuizAnswers[static_cast<size_t>(dmvQuizFocusedQuestion)] = choice;
+        dmvQuizHint = "Answer saved. Continue through the questions, then press Enter to submit.";
+        advanceToNextUnansweredQuizQuestion();
+    };
     bool doorWalkActive = false;
     bool doorWalkAligning = false;
     bool doorWalkHorizontal = false;
@@ -1080,49 +1289,275 @@ int runGame() {
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_EVENT_QUIT) {
                 running = false;
+            } else if (gameWon) {
+                if (event.type == SDL_EVENT_MOUSE_MOTION ||
+                    event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                    SDL_Event winEvent = event;
+                    if (!SDL_ConvertEventToRenderCoordinates(renderer,
+                                                             &winEvent)) {
+                        cerr << "Could not convert win-screen mouse coordinates: "
+                             << SDL_GetError() << '\n';
+                        continue;
+                    }
+                    if (winEvent.type == SDL_EVENT_MOUSE_MOTION) {
+                        if (contains(gameOverRestartButton,
+                                     winEvent.motion.x, winEvent.motion.y)) {
+                            selectedGameOverButton = 0;
+                        } else if (contains(gameOverQuitButton,
+                                            winEvent.motion.x,
+                                            winEvent.motion.y)) {
+                            selectedGameOverButton = 1;
+                        }
+                    } else if (winEvent.button.button == SDL_BUTTON_LEFT) {
+                        if (contains(gameOverRestartButton,
+                                     winEvent.button.x, winEvent.button.y)) {
+                            gameRestartRequested = true;
+                            running = false;
+                        } else if (contains(gameOverQuitButton,
+                                            winEvent.button.x,
+                                            winEvent.button.y)) {
+                            running = false;
+                        }
+                    }
+                } else if (event.type == SDL_EVENT_KEY_DOWN &&
+                           !event.key.repeat) {
+                    const SDL_Keycode key = event.key.key;
+                    if (key == SDLK_Q || key == SDLK_ESCAPE) {
+                        running = false;
+                    } else if (key == SDLK_R) {
+                        gameRestartRequested = true;
+                        running = false;
+                    } else if (key == SDLK_LEFT || key == SDLK_A ||
+                               key == SDLK_RIGHT || key == SDLK_D ||
+                               key == SDLK_UP || key == SDLK_DOWN) {
+                        selectedGameOverButton = 1 - selectedGameOverButton;
+                    } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER ||
+                               key == SDLK_SPACE) {
+                        if (selectedGameOverButton == 0) {
+                            gameRestartRequested = true;
+                        }
+                        running = false;
+                    }
+                }
+            } else if (dmvPlayer.health <= 0) {
+                if (gameOverMessage.empty()) {
+                    gameOverMessage = "You ran out of health.";
+                }
+                if (event.type == SDL_EVENT_MOUSE_MOTION ||
+                    event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                    SDL_Event gameOverEvent = event;
+                    if (!SDL_ConvertEventToRenderCoordinates(renderer,
+                                                             &gameOverEvent)) {
+                        cerr << "Could not convert game-over mouse coordinates: "
+                             << SDL_GetError() << '\n';
+                        continue;
+                    }
+                    if (gameOverEvent.type == SDL_EVENT_MOUSE_MOTION) {
+                        if (contains(gameOverRestartButton,
+                                     gameOverEvent.motion.x,
+                                     gameOverEvent.motion.y)) {
+                            selectedGameOverButton = 0;
+                        } else if (contains(gameOverQuitButton,
+                                            gameOverEvent.motion.x,
+                                            gameOverEvent.motion.y)) {
+                            selectedGameOverButton = 1;
+                        }
+                    } else if (gameOverEvent.button.button ==
+                               SDL_BUTTON_LEFT) {
+                        if (contains(gameOverRestartButton,
+                                     gameOverEvent.button.x,
+                                     gameOverEvent.button.y)) {
+                            gameRestartRequested = true;
+                            running = false;
+                        } else if (contains(gameOverQuitButton,
+                                            gameOverEvent.button.x,
+                                            gameOverEvent.button.y)) {
+                            running = false;
+                        }
+                    }
+                } else if (event.type == SDL_EVENT_KEY_DOWN &&
+                           !event.key.repeat) {
+                    const SDL_Keycode key = event.key.key;
+                    if (key == SDLK_Q || key == SDLK_ESCAPE) {
+                        running = false;
+                    } else if (key == SDLK_R) {
+                        gameRestartRequested = true;
+                        running = false;
+                    } else if (key == SDLK_LEFT || key == SDLK_A ||
+                               key == SDLK_RIGHT || key == SDLK_D ||
+                               key == SDLK_UP || key == SDLK_DOWN) {
+                        selectedGameOverButton = 1 - selectedGameOverButton;
+                    } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER ||
+                               key == SDLK_SPACE) {
+                        if (selectedGameOverButton == 0) {
+                            gameRestartRequested = true;
+                        }
+                        running = false;
+                    }
+                }
+            } else if (menuMode == MenuMode::Deck &&
+                       event.type == SDL_EVENT_MOUSE_WHEEL) {
+                deckMenuScroll = std::clamp(
+                    deckMenuScroll - event.wheel.y * 64.0f,
+                    0.0f, deckMenuMaxScroll());
+            } else if (menuMode == MenuMode::Deck &&
+                       (event.type == SDL_EVENT_MOUSE_MOTION ||
+                        event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)) {
+                SDL_Event deckEvent = event;
+                if (!SDL_ConvertEventToRenderCoordinates(renderer, &deckEvent)) {
+                    cerr << "Could not convert deck-menu mouse coordinates: "
+                         << SDL_GetError() << '\n';
+                    continue;
+                }
+                if (deckEvent.type == SDL_EVENT_MOUSE_MOTION) {
+                    if (contains(deckCardViewport, deckEvent.motion.x,
+                                 deckEvent.motion.y)) {
+                        for (size_t index = 0; index < cardCollection.size();
+                             ++index) {
+                            if (contains(deckCardBounds(index, deckMenuScroll),
+                                         deckEvent.motion.x,
+                                         deckEvent.motion.y)) {
+                                selectedCollectionCard =
+                                    static_cast<int>(index);
+                                break;
+                            }
+                        }
+                    }
+                } else if (deckEvent.button.button == SDL_BUTTON_LEFT) {
+                    if (contains(deckDoneButton, deckEvent.button.x,
+                                 deckEvent.button.y)) {
+                        menuMode = MenuMode::None;
+                    } else if (contains(deckCardViewport, deckEvent.button.x,
+                                        deckEvent.button.y)) {
+                        for (size_t index = 0; index < cardCollection.size();
+                             ++index) {
+                            if (contains(deckCardBounds(index, deckMenuScroll),
+                                         deckEvent.button.x,
+                                         deckEvent.button.y)) {
+                                selectedCollectionCard =
+                                    static_cast<int>(index);
+                                toggleDeckCard(index);
+                                break;
+                            }
+                        }
+                    }
+                }
+            } else if (menuMode == MenuMode::Deck &&
+                       event.type == SDL_EVENT_KEY_DOWN &&
+                       !event.key.repeat) {
+                const SDL_Keycode key = event.key.key;
+                if (key == SDLK_ESCAPE || key == SDLK_TAB || key == SDLK_C) {
+                    menuMode = MenuMode::None;
+                } else if (key == SDLK_LEFT || key == SDLK_UP ||
+                           key == SDLK_RIGHT || key == SDLK_DOWN) {
+                    if (!cardCollection.empty()) {
+                        const int count =
+                            static_cast<int>(cardCollection.size());
+                        const int direction =
+                            key == SDLK_LEFT || key == SDLK_UP ? -1 : 1;
+                        selectedCollectionCard =
+                            (selectedCollectionCard + direction + count) % count;
+                        keepSelectedDeckCardVisible();
+                    }
+                } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER ||
+                           key == SDLK_SPACE) {
+                    toggleDeckCard(
+                        static_cast<size_t>(selectedCollectionCard));
+                }
             } else if (dmvQuizOpen) {
-                if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                SDL_Event quizEvent = event;
+                if ((quizEvent.type == SDL_EVENT_MOUSE_MOTION ||
+                     quizEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN) &&
+                    !SDL_ConvertEventToRenderCoordinates(renderer, &quizEvent)) {
+                    cerr << "Could not convert DMV quiz mouse coordinates: "
+                         << SDL_GetError() << '\n';
+                    continue;
+                }
+
+                if (quizEvent.type == SDL_EVENT_MOUSE_WHEEL) {
                     dmvQuizScroll = std::clamp(
-                        dmvQuizScroll - event.wheel.y * 48.0f,
+                        dmvQuizScroll - quizEvent.wheel.y * 48.0f,
                         0.0f, dmvQuizMaxScroll);
-                } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
-                    if (event.key.key == SDLK_PAGEUP) {
+                } else if (quizEvent.type == SDL_EVENT_MOUSE_MOTION) {
+                    if (contains(dmvQuizViewport, quizEvent.motion.x,
+                                 quizEvent.motion.y)) {
+                        for (size_t index = 0; index < dmvQuizAnswers.size(); ++index) {
+                            const float questionTop = dmvQuizViewport.y +
+                                static_cast<float>(index) * dmvQuizQuestionHeight -
+                                dmvQuizScroll;
+                            for (int choice = 0; choice < 3; ++choice) {
+                                const SDL_FRect answerBounds{
+                                    dmvQuizViewport.x + 8.0f,
+                                    questionTop + 28.0f + choice * 30.0f,
+                                    dmvQuizViewport.w - 16.0f, 26.0f};
+                                if (contains(answerBounds, quizEvent.motion.x,
+                                             quizEvent.motion.y)) {
+                                    dmvQuizFocusedQuestion = static_cast<int>(index);
+                                    dmvQuizFocusedChoice = choice;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                } else if (quizEvent.type == SDL_EVENT_KEY_DOWN &&
+                           !quizEvent.key.repeat) {
+                    const SDL_Keycode key = quizEvent.key.key;
+                    if (key == SDLK_K) {
+                        ++dmvQuizSecretKeyCount;
+                        if (dmvQuizSecretKeyCount == 5) {
+                            dmvQuizScore = 10;
+                            dmvQuizPassed = true;
+                            queueDmvQuizForGrading();
+                        }
+                    } else if (key == SDLK_PAGEUP) {
                         dmvQuizScroll = std::max(0.0f, dmvQuizScroll - 240.0f);
-                    } else if (event.key.key == SDLK_PAGEDOWN) {
+                    } else if (key == SDLK_PAGEDOWN) {
                         dmvQuizScroll = std::min(dmvQuizMaxScroll,
                                                  dmvQuizScroll + 240.0f);
-                    } else if (event.key.key == SDLK_HOME) {
+                    } else if (key == SDLK_HOME) {
                         dmvQuizScroll = 0.0f;
-                    } else if (event.key.key == SDLK_END) {
+                    } else if (key == SDLK_END) {
                         dmvQuizScroll = dmvQuizMaxScroll;
-                    }
-                } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-                           event.button.button == SDL_BUTTON_LEFT) {
-                    const float clickX = event.button.x;
-                    const float clickY = event.button.y;
-                    if (contains(dmvQuizDoneButton, clickX, clickY)) {
+                    } else if (key == SDLK_UP || key == SDLK_W) {
+                        dmvQuizFocusedQuestion =
+                            (dmvQuizFocusedQuestion +
+                             static_cast<int>(dmvQuizQuestions.size()) - 1) %
+                            static_cast<int>(dmvQuizQuestions.size());
+                        keepFocusedQuizQuestionVisible();
+                    } else if (key == SDLK_DOWN || key == SDLK_S) {
+                        dmvQuizFocusedQuestion =
+                            (dmvQuizFocusedQuestion + 1) %
+                            static_cast<int>(dmvQuizQuestions.size());
+                        keepFocusedQuizQuestionVisible();
+                    } else if (key == SDLK_LEFT) {
+                        dmvQuizFocusedChoice =
+                            (dmvQuizFocusedChoice + 2) % 3;
+                    } else if (key == SDLK_RIGHT) {
+                        dmvQuizFocusedChoice =
+                            (dmvQuizFocusedChoice + 1) % 3;
+                    } else if (key == SDLK_1 || key == SDLK_A) {
+                        answerFocusedQuizQuestion(0);
+                    } else if (key == SDLK_2 || key == SDLK_B) {
+                        answerFocusedQuizQuestion(1);
+                    } else if (key == SDLK_3 || key == SDLK_C) {
+                        answerFocusedQuizQuestion(2);
+                    } else if (key == SDLK_RETURN || key == SDLK_KP_ENTER ||
+                               key == SDLK_SPACE) {
                         const bool allAnswered = std::all_of(
                             dmvQuizAnswers.begin(), dmvQuizAnswers.end(),
                             [](int answer) { return answer >= 0; });
-                        if (!allAnswered) {
-                            dmvQuizHint = "Please answer all 10 questions before finishing.";
+                        if (allAnswered) {
+                            submitDmvQuiz();
                         } else {
-                            dmvQuizScore = 0;
-                            for (size_t index = 0; index < dmvQuizAnswers.size(); ++index) {
-                                if (dmvQuizAnswers[index] ==
-                                    dmvQuizQuestions[index].correctAnswer) {
-                                    ++dmvQuizScore;
-                                }
-                            }
-                            dmvQuizPassed = dmvQuizScore >= 7;
-                            dmvQuizCompleted = true;
-                            dmvAwaitingGrade = true;
-                            dmvGradingComplete = false;
-                            dmvQuizOpen = false;
-                            interactionMessage =
-                                "Please come over so I can grade the test.";
-                            interactionMessageUntil = SDL_GetTicks() + 6000;
+                            answerFocusedQuizQuestion(dmvQuizFocusedChoice);
                         }
+                    }
+                } else if (quizEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+                           quizEvent.button.button == SDL_BUTTON_LEFT) {
+                    const float clickX = quizEvent.button.x;
+                    const float clickY = quizEvent.button.y;
+                    if (contains(dmvQuizDoneButton, clickX, clickY)) {
+                        submitDmvQuiz();
                     } else if (contains(dmvQuizViewport, clickX, clickY)) {
                         for (size_t index = 0; index < dmvQuizAnswers.size(); ++index) {
                             const float questionTop = dmvQuizViewport.y +
@@ -1134,6 +1569,8 @@ int runGame() {
                                     questionTop + 28.0f + choice * 30.0f,
                                     dmvQuizViewport.w - 16.0f, 26.0f};
                                 if (contains(answerBounds, clickX, clickY)) {
+                                    dmvQuizFocusedQuestion = static_cast<int>(index);
+                                    dmvQuizFocusedChoice = choice;
                                     dmvQuizAnswers[index] = choice;
                                     dmvQuizHint = "Select one answer for each question.";
                                     break;
@@ -1145,13 +1582,26 @@ int runGame() {
             } else if (queueBattle.active) {
                 battle_ui::handleEvent(event, dmvPlayer, queueBattle.enemy,
                                        playerInventory, queueBattle.ui);
+                if (dmvPlayer.health <= 0 && gameOverMessage.empty()) {
+                    gameOverMessage = "You ran out of health.";
+                }
                 if (queueBattle.ui.restartRequested) {
                     gameRestartRequested = true;
                     running = false;
                 } else if (queueBattle.ui.rewardComplete) {
                     if (queueBattle.enemy.health <= 0) {
                         queueNpcCleared[queueBattle.npcIndex] = true;
+                        if (queueBattle.ui.rewardClaimed &&
+                            queueBattle.ui.selectedReward >= 0 &&
+                            static_cast<size_t>(
+                                queueBattle.ui.selectedReward) <
+                                queueBattle.ui.rewardCards.size()) {
+                            addCardToCollection(
+                                queueBattle.ui.rewardCards[static_cast<size_t>(
+                                    queueBattle.ui.selectedReward)]);
+                        }
                     }
+                    dmvPlayer.pool = cardCollection;
                     queueBattle.active = false;
                     interactionMessage = queueBattle.enemy.health <= 0
                         ? "Victory! The next person in line is now unlocked."
@@ -1166,9 +1616,24 @@ int runGame() {
                     if (activeNpcDialogueLine + 1 < activeNpcDialogue->size()) {
                         ++activeNpcDialogueLine;
                     } else {
+                        const bool shouldStartBattle =
+                            npcDialogueStartsBattle;
                         npcDialogueActive = false;
                         activeNpcDialogue = nullptr;
-                        startQueueBattle(queueBattle, activeNpcDialogueNpc, dmvPlayer);
+                        npcDialogueStartsBattle = false;
+                        if (drivingLicenseRewardPending) {
+                            driversLicenseObtained = true;
+                            drivingLicenseRewardPending = false;
+                            gameWon = true;
+                            interactionMessage =
+                                "Your driver's license has been added to your inventory.";
+                            interactionMessageUntil = SDL_GetTicks() + 5000;
+                        }
+                        if (shouldStartBattle) {
+                            dmvPlayer.pool = selectedBattleDeck();
+                            startQueueBattle(queueBattle, activeNpcDialogueNpc,
+                                             dmvPlayer);
+                        }
                     }
                 }
             } else if (showingPrologue) {
@@ -1185,11 +1650,18 @@ int runGame() {
                         nextPrologueCharacterTime = SDL_GetTicks();
                     } else {
                         showingPrologue = false;
+                        beginNpcDialogue(postPrologueControlsGuidance, false);
                     }
                 }
             } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
-                mouseX = event.motion.x;
-                mouseY = event.motion.y;
+                SDL_Event menuEvent = event;
+                if (!SDL_ConvertEventToRenderCoordinates(renderer, &menuEvent)) {
+                    cerr << "Could not convert menu mouse coordinates: "
+                         << SDL_GetError() << '\n';
+                    continue;
+                }
+                mouseX = menuEvent.motion.x;
+                mouseY = menuEvent.motion.y;
                 const auto buttons = getMenuButtons(menuMode);
                 for (int index = 0; index < static_cast<int>(buttons.size()); ++index) {
                     if (contains(buttons[index].bounds, mouseX, mouseY)) {
@@ -1198,8 +1670,14 @@ int runGame() {
                 }
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
                        event.button.button == SDL_BUTTON_LEFT) {
-                mouseX = event.button.x;
-                mouseY = event.button.y;
+                SDL_Event menuEvent = event;
+                if (!SDL_ConvertEventToRenderCoordinates(renderer, &menuEvent)) {
+                    cerr << "Could not convert menu mouse coordinates: "
+                         << SDL_GetError() << '\n';
+                    continue;
+                }
+                mouseX = menuEvent.button.x;
+                mouseY = menuEvent.button.y;
                 const auto buttons = getMenuButtons(menuMode);
                 for (int index = 0; index < static_cast<int>(buttons.size()); ++index) {
                     if (!contains(buttons[index].bounds, mouseX, mouseY)) {
@@ -1209,9 +1687,11 @@ int runGame() {
                     if (menuMode == MenuMode::Pause) {
                         if (index == 0) menuMode = MenuMode::None;
                         else if (index == 1) menuMode = MenuMode::Inventory;
+                        else if (index == 2) menuMode = MenuMode::Deck;
                         else running = false;
                     } else if (menuMode == MenuMode::Inventory) {
-                        menuMode = MenuMode::None;
+                        if (index == 0) menuMode = MenuMode::Deck;
+                        else menuMode = MenuMode::None;
                     }
                     selectedButton = 0;
                     break;
@@ -1219,13 +1699,146 @@ int runGame() {
             } else if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat) {
                 const SDL_Keycode key = event.key.key;
                 if (key == SDLK_ESCAPE) {
-                    menuMode = menuMode == MenuMode::Pause ? MenuMode::None : MenuMode::Pause;
+                    menuMode = menuMode == MenuMode::Pause
+                                   ? MenuMode::None
+                                   : menuMode == MenuMode::Inventory
+                                         ? MenuMode::None
+                                         : MenuMode::Pause;
                     selectedButton = 0;
-                } else if (key == SDLK_TAB) {
-                    menuMode = menuMode == MenuMode::Inventory ? MenuMode::None : MenuMode::Inventory;
+                } else if (key == SDLK_TAB || key == SDLK_I) {
+                    menuMode = menuMode == MenuMode::Inventory
+                                   ? MenuMode::None
+                                   : MenuMode::Inventory;
                     selectedButton = 0;
+                } else if (key == SDLK_C && menuMode == MenuMode::None) {
+                    menuMode = MenuMode::Deck;
+                    deckMenuMessage =
+                        "Select up to four cards for your battle deck.";
+                    keepSelectedDeckCardVisible();
                 } else if (key == SDLK_E && menuMode == MenuMode::None) {
                     bool talkedToQueueNpc = false;
+                    if (currentRoom == 3 && drivingTest) {
+                        if (playerInCar) {
+                            playerInCar = false;
+                            const float leftExitX =
+                                drivingCarBounds.x - playerWidth;
+                            const float rightExitX =
+                                drivingCarBounds.x + drivingCarBounds.w;
+                            const float playerMaxX =
+                                activeRoom->bounds.x + activeRoom->bounds.w -
+                                playerWidth;
+                            const float exitX =
+                                leftExitX >= activeRoom->bounds.x &&
+                                        leftExitX <= playerMaxX
+                                    ? leftExitX
+                                    : rightExitX;
+                            playerX = std::clamp(
+                                exitX,
+                                activeRoom->bounds.x,
+                                playerMaxX);
+                            playerY = std::clamp(
+                                drivingCarBounds.y +
+                                    (drivingCarBounds.h - playerHeight) * 0.5f,
+                                activeRoom->bounds.y,
+                                activeRoom->bounds.y + activeRoom->bounds.h -
+                                    playerHeight);
+                            interactionMessage = "You got out of the car.";
+                            interactionMessageUntil = SDL_GetTicks() + 2500;
+                            talkedToQueueNpc = true;
+                        } else {
+                            const float playerCenterX =
+                                (playerX + playerWidth * 0.5f -
+                                 outsideWorld.bounds.x) / outsideWorld.scale;
+                            const float playerCenterY =
+                                (playerY + playerHeight * 0.5f -
+                                 outsideWorld.bounds.y) / outsideWorld.scale;
+                            const float examinerCenterX =
+                                drivingExaminer.bounds.x +
+                                drivingExaminer.bounds.w * 0.5f;
+                            const float examinerCenterY =
+                                drivingExaminer.bounds.y +
+                                drivingExaminer.bounds.h * 0.5f;
+                            const float offsetX =
+                                playerCenterX - examinerCenterX;
+                            const float offsetY =
+                                playerCenterY - examinerCenterY;
+                            if (std::abs(offsetX) <= 23.0f &&
+                                std::abs(offsetY) <= 24.0f) {
+                                NpcFacing facing;
+                                if (std::abs(offsetX) > std::abs(offsetY)) {
+                                    facing = offsetX < 0.0f
+                                                 ? NpcFacing::Left
+                                                 : NpcFacing::Right;
+                                } else {
+                                    facing = offsetY < 0.0f
+                                                 ? NpcFacing::Back
+                                                 : NpcFacing::Front;
+                                }
+                                drivingExaminer.facingIndex =
+                                    npcFacingFrames[drivingExaminer.spriteIndex]
+                                        [static_cast<size_t>(facing)];
+                                if (!drivingExamPassed) {
+                                    beginNpcDialogue(drivingExamNotComplete,
+                                                     false);
+                                } else if (!driversLicenseObtained) {
+                                    drivingLicenseRewardPending = true;
+                                    beginNpcDialogue(drivingExamPassedDialogue,
+                                                     false);
+                                } else {
+                                    beginNpcDialogue(
+                                        drivingExamLicenseReminder, false);
+                                }
+                                talkedToQueueNpc = true;
+                            }
+                            if (!talkedToQueueNpc) {
+                                const SDL_FRect playerBounds{
+                                    playerX, playerY, playerWidth, playerHeight};
+                                const SDL_FRect carInteractionBounds{
+                                    drivingCarBounds.x - playerWidth * 0.5f,
+                                    drivingCarBounds.y - playerWidth * 0.5f,
+                                    drivingCarBounds.w + playerWidth,
+                                    drivingCarBounds.h + playerWidth};
+                                if (overlaps(playerBounds, carInteractionBounds)) {
+                                    playerInCar = true;
+                                    playerX = drivingCarBounds.x +
+                                              (drivingCarBounds.w - playerWidth) * 0.5f;
+                                    playerY = drivingCarBounds.y +
+                                              (drivingCarBounds.h - playerHeight) * 0.5f;
+                                    beginNpcDialogue(
+                                        drivingInstructorGuidance, false);
+                                    talkedToQueueNpc = true;
+                                }
+                            }
+                        }
+                    }
+                    if (!talkedToQueueNpc && currentRoom == 1) {
+                        const float playerCenterX =
+                            (playerX + playerWidth * 0.5f -
+                             bedroom.bounds.x) / bedroom.scale;
+                        const float playerFootY =
+                            (playerY + playerHeight - bedroom.bounds.y) /
+                            bedroom.scale;
+                        for (CardPickup& pickup : bedroomCardPickups) {
+                            if (pickup.collected) continue;
+                            const float pickupCenterX =
+                                pickup.bounds.x + pickup.bounds.w * 0.5f;
+                            const float pickupFootY =
+                                pickup.bounds.y + pickup.bounds.h;
+                            if (std::abs(playerCenterX - pickupCenterX) > 14.0f ||
+                                std::abs(playerFootY - pickupFootY) > 18.0f) {
+                                continue;
+                            }
+                            pickup.collected = true;
+                            addCardToCollection(pickup.reward);
+                            interactionMessage =
+                                "Picked up " + pickup.reward.name +
+                                ". Open inventory to add it to your battle deck.";
+                            interactionMessageUntil =
+                                SDL_GetTicks() + 6000;
+                            talkedToQueueNpc = true;
+                            break;
+                        }
+                    }
                     if (currentRoom == 4) {
                         const float playerCenterX =
                             (playerX + playerWidth * 0.5f - nextIndoorRoom.bounds.x) /
@@ -1260,10 +1873,12 @@ int runGame() {
                                 [](bool cleared) { return cleared; });
                             if (queueCleared) {
                                 receptionistPermission = true;
+                                beginNpcDialogue(
+                                    receptionistWrittenTestGuidance, false);
+                            } else {
+                                beginNpcDialogue(receptionistQueueGuidance,
+                                                 false);
                             }
-                            interactionMessage = queueCleared
-                                ? "You're next!" : "Please wait in line";
-                            interactionMessageUntil = SDL_GetTicks() + 3500;
                             talkedToQueueNpc = true;
                         }
 
@@ -1275,6 +1890,7 @@ int runGame() {
                             npcInteractionRangeY * npcInteractionRangeY;
                         for (size_t index = 0;
                              !talkedToQueueNpc && index < longTableQueue.size(); ++index) {
+                            if (queueNpcCleared[index]) continue;
                             const NpcPlacement& npc = longTableQueue[index];
                             const float offsetX = playerCenterX -
                                                   (npc.bounds.x + npc.bounds.w * 0.5f);
@@ -1324,11 +1940,9 @@ int runGame() {
                                 interactionMessage = "Go to the back of the line.";
                                 interactionMessageUntil = SDL_GetTicks() + 3500;
                             } else {
-                                activeNpcDialogue = queueNpcDialogues[npcIndex];
-                                activeNpcDialogueLine = 0;
                                 activeNpcDialogueNpc = npcIndex;
-                                npcDialogueActive = true;
-                                interactionMessageUntil = 0;
+                                beginNpcDialogue(
+                                    *queueNpcDialogues[npcIndex], true);
                             }
                             talkedToQueueNpc = true;
                         }
@@ -1345,15 +1959,20 @@ int runGame() {
                         const float npcFootY = redRoomNpcBounds.y + redRoomNpcBounds.h;
                         if (std::abs(playerCenterX - npcCenterX) <= 23.0f &&
                             std::abs(playerFootY - npcFootY) <= 24.0f) {
+                            bool startedNpcDialogue = false;
                             if (dmvAwaitingGrade && dmvQuizCompleted &&
                                 !dmvGradingComplete) {
                                 dmvAwaitingGrade = false;
                                 dmvGradingComplete = true;
                                 if (dmvQuizPassed) {
                                     drivingTest = true;
-                                    interactionMessage = "You passed!";
+                                    beginNpcDialogue(
+                                        writtenExamPassedGuidance, false);
+                                    startedNpcDialogue = true;
                                 } else {
                                     interactionMessage = "You failed.";
+                                    gameOverMessage =
+                                        "You failed the DMV knowledge test.";
                                     dmvPlayer.health = 0;
                                     playerDeath(dmvPlayer);
                                 }
@@ -1364,11 +1983,16 @@ int runGame() {
                                 interactionMessage = "Pick any seat that isnt my own";
                             } else if (!dmvGradingComplete) {
                                 interactionMessage = "Please come over so I can grade the test.";
+                            } else if (drivingTest) {
+                                beginNpcDialogue(writtenExamPassedGuidance,
+                                                 false);
+                                startedNpcDialogue = true;
                             } else {
-                                interactionMessage = drivingTest
-                                    ? "You passed!" : "You failed.";
+                                interactionMessage = "You failed.";
                             }
-                            interactionMessageUntil = SDL_GetTicks() + 5000;
+                            interactionMessageUntil = startedNpcDialogue
+                                ? 0
+                                : SDL_GetTicks() + 5000;
                             talkedToQueueNpc = true;
                         }
                     }
@@ -1408,9 +2032,11 @@ int runGame() {
                     if (menuMode == MenuMode::Pause) {
                         if (selectedButton == 0) menuMode = MenuMode::None;
                         else if (selectedButton == 1) menuMode = MenuMode::Inventory;
+                        else if (selectedButton == 2) menuMode = MenuMode::Deck;
                         else running = false;
                     } else if (menuMode == MenuMode::Inventory) {
-                        menuMode = MenuMode::None;
+                        if (selectedButton == 0) menuMode = MenuMode::Deck;
+                        else menuMode = MenuMode::None;
                     }
                     selectedButton = 0;
                 }
@@ -1443,6 +2069,7 @@ int runGame() {
         const Uint64 now = SDL_GetTicks();
         const float deltaTime = std::min(static_cast<float>(now - previousTime) / 1000.0f, 0.05f);
         previousTime = now;
+        const bool isDrivingCar = playerInCar && currentRoom == 3;
         const bool* keys = SDL_GetKeyboardState(nullptr);
         const bool movingEnabled = menuMode == MenuMode::None && !doorWalkActive &&
                                    !dmvQuizOpen && !npcDialogueActive &&
@@ -1469,7 +2096,12 @@ int runGame() {
         const bool isRunning = isMoving && !doorWalkActive &&
                                (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]);
         if (isMoving) {
-            if (moveX == 0.0f || moveY == 0.0f) {
+            if (isDrivingCar && (moveX != 0.0f || moveY != 0.0f)) {
+                drivingCarAngle =
+                    std::atan2(moveY, moveX) * 180.0 /
+                        3.14159265358979323846 +
+                    180.0;
+            } else if (moveX == 0.0f || moveY == 0.0f) {
                 if (std::abs(moveY) >= std::abs(moveX)) {
                     directionRow = moveY < 0.0f ? 3 : 0;
                 } else {
@@ -1479,7 +2111,9 @@ int runGame() {
             const float length = std::sqrt(moveX * moveX + moveY * moveY);
             moveX /= length;
             moveY /= length;
-            const float speed = doorWalkActive ? 44.0f : (isRunning ? runSpeed : walkSpeed);
+            const float speed = doorWalkActive ? 44.0f
+                               : isDrivingCar ? (isRunning ? drivingRunSpeed : drivingSpeed)
+                               : isRunning ? runSpeed : walkSpeed;
             if (doorWalkActive) {
                 if (doorWalkAligning) {
                     const float offsetX = doorWalkTargetX - playerX;
@@ -1541,6 +2175,7 @@ int runGame() {
                                                  0.0f, activeRoom->bounds.w - 800.0f);
                             cameraY = std::clamp(playerY + playerHeight * 0.5f - 600.0f / 2.0f,
                                                  0.0f, activeRoom->bounds.h - 600.0f);
+                            beginNpcDialogue(houseDepartureGuidance, false);
                         } else if (currentRoom == 2 && sourceRoom != 5) {
                             playerX = activeRoom->bounds.x + (280.0f - playerWidth /
                                                                       (2.0f * activeRoom->scale)) *
@@ -1588,6 +2223,9 @@ int runGame() {
                                                  0.0f, activeRoom->bounds.w - 800.0f);
                             cameraY = std::clamp(playerY + playerHeight * 0.5f - 300.0f,
                                                  0.0f, activeRoom->bounds.h - 600.0f);
+                            if (sourceRoom == 4) {
+                                beginNpcDialogue(testCenterGuidance, false);
+                            }
                         } else if (currentRoom == 4) {
                             constexpr float entranceCenterX = 97.0f;
                             constexpr float entranceFootY = 142.0f;
@@ -1624,7 +2262,8 @@ int runGame() {
                                     "Please come over so I can grade the test.";
                             } else if (dmvGradingComplete) {
                                 interactionMessage = drivingTest
-                                    ? "You passed!" : "You failed.";
+                                    ? "You passed! Your driving test is waiting at the car by the ramp."
+                                    : "You failed.";
                             } else {
                                 interactionMessage = "Pick any seat that isnt my own";
                             }
@@ -1689,14 +2328,19 @@ int runGame() {
                     }
                 }
             } else {
+            const float bodyWidth = isDrivingCar ? drivingCarBounds.w : playerWidth;
+            const float bodyHeight = isDrivingCar ? drivingCarBounds.h : playerHeight;
             const float minX = activeRoom->bounds.x;
-            const float maxX = activeRoom->bounds.x + activeRoom->bounds.w - playerWidth;
+            const float maxX = activeRoom->bounds.x + activeRoom->bounds.w - bodyWidth;
             const float minY = activeRoom->bounds.y;
-            const float maxY = activeRoom->bounds.y + activeRoom->bounds.h - playerHeight;
+            const float maxY = activeRoom->bounds.y + activeRoom->bounds.h - bodyHeight;
             auto collidesAt = [&](float x, float y) {
-                const SDL_FRect footBox = {x + playerWidth * 0.2f,
-                                           y + playerHeight * 0.78f,
-                                           playerWidth * 0.6f, playerHeight * 0.22f};
+                const SDL_FRect footBox = isDrivingCar
+                    ? SDL_FRect{x + bodyWidth * 0.08f, y + bodyHeight * 0.12f,
+                                bodyWidth * 0.84f, bodyHeight * 0.76f}
+                    : SDL_FRect{x + playerWidth * 0.2f,
+                                y + playerHeight * 0.78f,
+                                playerWidth * 0.6f, playerHeight * 0.22f};
                 if (!activeRoom->collisionMask.empty()) {
                     const float localLeft =
                         (footBox.x - activeRoom->bounds.x) / activeRoom->scale;
@@ -1725,11 +2369,15 @@ int runGame() {
                             const bool sharedCollision =
                                 activeRoom->collisionMask[collisionIndex];
                             const bool playerOnlyCollision =
-                                currentRoom == 3 &&
+                                currentRoom == 3 && !isDrivingCar &&
                                 collisionIndex < activeRoom->playerOnlyCollisionMask.size() &&
                                 activeRoom->playerOnlyCollisionMask[collisionIndex];
-                            const bool maskedCollision =
-                                sharedCollision || playerOnlyCollision;
+                            const bool carOnlyCollision =
+                                currentRoom == 3 && isDrivingCar &&
+                                collisionIndex < activeRoom->carOnlyCollisionMask.size() &&
+                                activeRoom->carOnlyCollisionMask[collisionIndex];
+                            const bool maskedCollision = sharedCollision ||
+                                playerOnlyCollision || carOnlyCollision;
                             if (!maskedCollision) {
                                 continue;
                             }
@@ -1756,7 +2404,7 @@ int runGame() {
                                 atHouseDoor = atHouseDoor || atTopYellowRightDoor;
                             }
                             bool atFutureMapDoor = false;
-                            if (currentRoom == 3) {
+                            if (currentRoom == 3 && !isDrivingCar) {
                                 const float pixelCenterX = static_cast<float>(mapX) + 0.5f;
                                 const float pixelCenterY = static_cast<float>(mapY) + 0.5f;
                                 for (const float doorCenterX : outdoorWorkroomDoorCentersX) {
@@ -1794,19 +2442,50 @@ int runGame() {
                         return true;
                     }
                 }
+                if (!isDrivingCar && currentRoom == 3 && drivingTest &&
+                    overlaps(footBox, drivingCarBounds)) {
+                    return true;
+                }
                 return false;
             };
             const float previousPlayerX = playerX;
             const float previousPlayerY = playerY;
-            const float nextX = std::clamp(playerX + moveX * speed * deltaTime, minX, maxX);
-            if (!collidesAt(nextX, playerY)) {
-                playerX = nextX;
+            const float bodyX = isDrivingCar ? drivingCarBounds.x : playerX;
+            const float bodyY = isDrivingCar ? drivingCarBounds.y : playerY;
+            const float nextX = std::clamp(bodyX + moveX * speed * deltaTime, minX, maxX);
+            if (!collidesAt(nextX, bodyY)) {
+                if (isDrivingCar) drivingCarBounds.x = nextX;
+                else playerX = nextX;
             }
-            const float nextY = std::clamp(playerY + moveY * speed * deltaTime, minY, maxY);
-            if (!collidesAt(playerX, nextY)) {
-                playerY = nextY;
+            const float resolvedX = isDrivingCar ? drivingCarBounds.x : playerX;
+            const float nextY = std::clamp(bodyY + moveY * speed * deltaTime, minY, maxY);
+            if (!collidesAt(resolvedX, nextY)) {
+                if (isDrivingCar) drivingCarBounds.y = nextY;
+                else playerY = nextY;
+            }
+            if (isDrivingCar) {
+                playerX = drivingCarBounds.x +
+                          (drivingCarBounds.w - playerWidth) * 0.5f;
+                playerY = drivingCarBounds.y +
+                          (drivingCarBounds.h - playerHeight) * 0.5f;
+                if (!drivingExamPassed) {
+                    const SDL_FRect carMapBounds{
+                        (drivingCarBounds.x - outsideWorld.bounds.x) /
+                            outsideWorld.scale,
+                        (drivingCarBounds.y - outsideWorld.bounds.y) /
+                            outsideWorld.scale,
+                        drivingCarBounds.w / outsideWorld.scale,
+                        drivingCarBounds.h / outsideWorld.scale};
+                    if (overlaps(carMapBounds, drivingExamFinishArea)) {
+                        drivingExamPassed = true;
+                        interactionMessage =
+                            "You reached the end of the ramp. Park and talk to the examiner for your license.";
+                        interactionMessageUntil = now + 8000;
+                    }
+                }
             }
 
+            if (!isDrivingCar) {
             const float playerCenterX = playerX + playerWidth * 0.5f;
             const float playerFootY = playerY + playerHeight;
             const float localCenterX = (playerCenterX - activeRoom->bounds.x) / activeRoom->scale;
@@ -2018,7 +2697,10 @@ int runGame() {
                                 dmvQuizCompleted = false;
                                 dmvQuizPassed = false;
                                 dmvQuizScore = 0;
+                                dmvQuizSecretKeyCount = 0;
                                 dmvQuizAnswers.fill(-1);
+                                dmvQuizFocusedQuestion = 0;
+                                dmvQuizFocusedChoice = 0;
                                 dmvQuizScroll = 0.0f;
                                 dmvQuizHint = "Select one answer for each question.";
                                 break;
@@ -2042,6 +2724,7 @@ int runGame() {
                             break;
                         }
                     }
+                }
                 }
             }
             }
@@ -2092,6 +2775,50 @@ int runGame() {
         mapDestination.x -= cameraX;
         mapDestination.y -= cameraY;
         SDL_RenderTexture(renderer, activeRoom->texture, nullptr, &mapDestination);
+        if (currentRoom == 1) {
+            for (const CardPickup& pickup : bedroomCardPickups) {
+                if (pickup.collected) continue;
+                SDL_FRect pickupDestination =
+                    toScreenRect(bedroom, pickup.bounds);
+                pickupDestination.x -= cameraX;
+                pickupDestination.y -= cameraY;
+                battle_ui::drawPanel(renderer, pickupDestination,
+                                     110, 82, 48);
+                SDL_SetRenderDrawColor(renderer, 250, 232, 175, 255);
+                SDL_RenderDebugText(renderer,
+                                    pickupDestination.x + 8.0f,
+                                    pickupDestination.y + 12.0f, "CARD");
+                SDL_RenderDebugText(renderer,
+                                    pickupDestination.x + 18.0f,
+                                    pickupDestination.y - 10.0f, "E");
+            }
+        }
+        if (currentRoom == 3 && drivingTest) {
+            SDL_FRect carDestination = drivingCarBounds;
+            carDestination.x -= cameraX;
+            carDestination.y -= cameraY;
+            SDL_RenderTextureRotated(renderer, carTexture, &drivingCarSource,
+                                    &carDestination, drivingCarAngle, nullptr,
+                                    SDL_FLIP_NONE);
+            const NpcSprite& examinerSprite =
+                npcSprites[drivingExaminer.spriteIndex];
+            const SDL_FRect examinerSource{
+                examinerSprite.verticalFrames
+                    ? 0.0f
+                    : static_cast<float>(drivingExaminer.facingIndex) *
+                          examinerSprite.frameWidth,
+                examinerSprite.verticalFrames
+                    ? static_cast<float>(drivingExaminer.facingIndex) *
+                          examinerSprite.frameHeight
+                    : 0.0f,
+                examinerSprite.frameWidth, examinerSprite.frameHeight};
+            SDL_FRect examinerDestination =
+                toScreenRect(outsideWorld, drivingExaminer.bounds);
+            examinerDestination.x -= cameraX;
+            examinerDestination.y -= cameraY;
+            SDL_RenderTexture(renderer, examinerSprite.texture, &examinerSource,
+                              &examinerDestination);
+        }
         if (currentRoom == 6) {
             const SDL_FRect npc7Source{0.0f, 0.0f,
                                        npc7Sprite.frameWidth, npc7Sprite.frameHeight};
@@ -2123,7 +2850,9 @@ int runGame() {
             SDL_RenderTexture(renderer, nextIndoorRoom.texture,
                               &counterForegroundSource, &counterForegroundDestination);
 
-            for (const NpcPlacement& npc : longTableQueue) {
+            for (size_t index = 0; index < longTableQueue.size(); ++index) {
+                if (queueNpcCleared[index]) continue;
+                const NpcPlacement& npc = longTableQueue[index];
                 const NpcSprite& spriteSheet = npcSprites[npc.spriteIndex];
                 const SDL_FRect sourceRect{
                     spriteSheet.verticalFrames ? 0.0f
@@ -2146,7 +2875,9 @@ int runGame() {
         };
         const SDL_FRect playerRect = {playerX - cameraX, playerY - cameraY,
                           playerWidth, playerHeight};
-        SDL_RenderTexture(renderer, sprite, &sourceRect, &playerRect);
+        if (!isDrivingCar) {
+            SDL_RenderTexture(renderer, sprite, &sourceRect, &playerRect);
+        }
         if (currentRoom == 3) {
             const SDL_FRect foregroundDestination = {
                 outsideWorld.bounds.x - cameraX, outsideWorld.bounds.y - cameraY,
@@ -2188,6 +2919,70 @@ int runGame() {
             SDL_SetRenderDrawColor(renderer, 0, 0, 0, 170);
             const SDL_FRect shade = {0.0f, 0.0f, 800.0f, 600.0f};
             SDL_RenderFillRect(renderer, &shade);
+            if (menuMode == MenuMode::Deck) {
+                SDL_SetRenderDrawColor(renderer, 27, 38, 48, 255);
+                const SDL_FRect panel{24.0f, 30.0f, 752.0f, 540.0f};
+                SDL_RenderFillRect(renderer, &panel);
+                SDL_SetRenderDrawColor(renderer, 145, 192, 183, 255);
+                SDL_RenderRect(renderer, &panel);
+                SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
+                const int selectedCount = static_cast<int>(std::count(
+                    selectedBattleCards.begin(), selectedBattleCards.end(),
+                    true));
+                SDL_RenderDebugText(renderer, 60.0f, 52.0f,
+                                    "BATTLE DECK - choose up to four cards");
+                SDL_RenderDebugText(
+                    renderer, 60.0f, 72.0f,
+                    ("Selected: " + std::to_string(selectedCount) +
+                     "/4. Click or press Enter to toggle; use arrows or wheel to browse.")
+                        .c_str());
+
+                const SDL_Rect deckClip{
+                    static_cast<int>(deckCardViewport.x),
+                    static_cast<int>(deckCardViewport.y),
+                    static_cast<int>(deckCardViewport.w),
+                    static_cast<int>(deckCardViewport.h)};
+                SDL_SetRenderClipRect(renderer, &deckClip);
+                for (size_t index = 0; index < cardCollection.size(); ++index) {
+                    SDL_FRect cardBounds =
+                        deckCardBounds(index, deckMenuScroll);
+                    const bool selected = selectedBattleCards[index];
+                    battle_ui::drawPanel(renderer, cardBounds,
+                                         selected ? 62 : 38,
+                                         selected ? 86 : 51,
+                                         selected ? 78 : 58);
+                    if (static_cast<int>(index) == selectedCollectionCard) {
+                        SDL_SetRenderDrawColor(renderer, 245, 220, 110, 255);
+                        SDL_RenderRect(renderer, &cardBounds);
+                    }
+                    SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
+                    const std::string cardTitle =
+                        (selected ? "[X] " : "[ ] ") +
+                        cardCollection[index].name;
+                    const std::string cardStats =
+                        "Damage " +
+                        std::to_string(cardCollection[index].damage) +
+                        " | Defense " +
+                        std::to_string(cardCollection[index].plusDef) +
+                        " | Cost " +
+                        std::to_string(cardCollection[index].cost);
+                    SDL_RenderDebugText(renderer, cardBounds.x + 8.0f,
+                                        cardBounds.y + 12.0f,
+                                        cardTitle.c_str());
+                    SDL_RenderDebugText(renderer, cardBounds.x + 8.0f,
+                                        cardBounds.y + 28.0f,
+                                        cardStats.c_str());
+                    SDL_RenderDebugText(
+                        renderer, cardBounds.x + 8.0f,
+                        cardBounds.y + 44.0f,
+                        cardCollection[index].description.c_str());
+                }
+                SDL_SetRenderClipRect(renderer, nullptr);
+                SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
+                SDL_RenderDebugText(renderer, 60.0f, 494.0f,
+                                    deckMenuMessage.c_str());
+                drawButton(renderer, {deckDoneButton, "Done"}, false);
+            } else {
             SDL_SetRenderDrawColor(renderer, 27, 38, 48, 255);
             const SDL_FRect panel = {240.0f, 170.0f, 320.0f, 300.0f};
             SDL_RenderFillRect(renderer, &panel);
@@ -2197,11 +2992,19 @@ int runGame() {
             SDL_RenderDebugText(renderer, 270.0f, 198.0f,
                                 menuMode == MenuMode::Pause ? "Paused" : "Inventory");
             if (menuMode == MenuMode::Inventory) {
-                SDL_RenderDebugText(renderer, 270.0f, 240.0f, "No items yet.");
+                SDL_RenderDebugText(renderer, 270.0f, 240.0f,
+                                    driversLicenseObtained
+                                        ? "Driver's License acquired!"
+                                        : "Driver's License: not earned yet");
+                SDL_RenderDebugText(
+                    renderer, 270.0f, 266.0f,
+                    ("Cards collected: " +
+                     std::to_string(cardCollection.size())).c_str());
             }
             const auto buttons = getMenuButtons(menuMode);
             for (int index = 0; index < static_cast<int>(buttons.size()); ++index) {
                 drawButton(renderer, buttons[index], index == selectedButton);
+            }
             }
         } else {
             if (now < interactionMessageUntil) {
@@ -2253,7 +3056,9 @@ int runGame() {
             SDL_RenderDebugText(renderer, 60.0f, 65.0f,
                 ("Answered: " + std::to_string(answeredCount) + "/10").c_str());
             SDL_RenderDebugText(renderer, 60.0f, 82.0f,
-                                "Select one choice per question. Scroll to see all questions.");
+                                "Click a choice; arrows navigate, A-C/1-3 answer, Enter selects/submits.");
+            SDL_RenderDebugText(renderer, 60.0f, 92.0f,
+                                "Use the mouse wheel or PageUp/PageDown to scroll.");
 
             const SDL_Rect quizClip{
                 static_cast<int>(dmvQuizViewport.x),
@@ -2292,6 +3097,11 @@ int runGame() {
                                          selected ? 65 : 42,
                                          selected ? 102 : 59,
                                          selected ? 77 : 64);
+                    if (static_cast<int>(index) == dmvQuizFocusedQuestion &&
+                        choice == dmvQuizFocusedChoice) {
+                        SDL_SetRenderDrawColor(renderer, 245, 220, 110, 255);
+                        SDL_RenderRect(renderer, &answerBounds);
+                    }
                     const std::string answerText =
                         std::string(1, static_cast<char>('A' + choice)) + ") " +
                         question.answers[choice];
@@ -2318,6 +3128,46 @@ int runGame() {
             battle_ui::draw(renderer, dmvPlayer, queueBattle.enemy,
                             playerInventory, queueBattle.ui);
         }
+        if (gameWon) {
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 215);
+            const SDL_FRect shade{0.0f, 0.0f, 800.0f, 600.0f};
+            SDL_RenderFillRect(renderer, &shade);
+            const SDL_FRect winPanel{160.0f, 165.0f, 480.0f, 300.0f};
+            battle_ui::drawPanel(renderer, winPanel, 27, 38, 48);
+            SDL_SetRenderDrawColor(renderer, 245, 239, 218, 255);
+            SDL_RenderDebugText(renderer, 360.0f, 220.0f, "YOU WIN!");
+            SDL_RenderDebugText(
+                renderer, 180.0f, 270.0f,
+                "You passed your driving exam and earned your license.");
+            SDL_RenderDebugText(renderer, 300.0f, 300.0f,
+                                "Your DMV journey is complete.");
+            drawButton(renderer,
+                       {gameOverRestartButton, "Play Again"},
+                       selectedGameOverButton == 0);
+            drawButton(renderer,
+                       {gameOverQuitButton, "Quit"},
+                       selectedGameOverButton == 1);
+            SDL_RenderDebugText(renderer, 230.0f, 442.0f,
+                                "Select with mouse/arrow keys; R restarts, Q quits.");
+        } else if (dmvPlayer.health <= 0) {
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 215);
+            const SDL_FRect shade{0.0f, 0.0f, 800.0f, 600.0f};
+            SDL_RenderFillRect(renderer, &shade);
+            const SDL_FRect gameOverPanel{160.0f, 165.0f, 480.0f, 300.0f};
+            battle_ui::drawPanel(renderer, gameOverPanel, 27, 38, 48);
+            SDL_SetRenderDrawColor(renderer, 245, 239, 218, 255);
+            SDL_RenderDebugText(renderer, 344.0f, 220.0f, "GAME OVER");
+            SDL_RenderDebugText(renderer, 208.0f, 270.0f,
+                                gameOverMessage.c_str());
+            drawButton(renderer,
+                       {gameOverRestartButton, "Restart"},
+                       selectedGameOverButton == 0);
+            drawButton(renderer,
+                       {gameOverQuitButton, "Quit"},
+                       selectedGameOverButton == 1);
+            SDL_RenderDebugText(renderer, 230.0f, 442.0f,
+                                "Select with mouse/arrow keys; R restarts, Q quits.");
+        }
         SDL_RenderPresent(renderer);
     }
 
@@ -2333,6 +3183,7 @@ int runGame() {
         SDL_DestroyTexture(npc.texture);
     }
     SDL_DestroyTexture(npc7Sprite.texture);
+    SDL_DestroyTexture(carTexture);
     SDL_DestroyTexture(sprite);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
