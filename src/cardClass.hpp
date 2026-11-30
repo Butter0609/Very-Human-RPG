@@ -1,3 +1,6 @@
+#pragma once
+
+#include <iostream>
 #include <vector>
 #include <cmath>
 #include <string>
@@ -29,7 +32,9 @@ struct card{
 
 struct item{
     string name{};
-
+    int healthRestore{};
+    int staminaRestore{};
+    bool curesStatus{};
 };
 
 struct actor {
