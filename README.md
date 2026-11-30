@@ -16,7 +16,7 @@ Extra Credit:
 3. The player has an inventory that can be interacted with to restore health or stamina. The items get removed after use.
 
 
-
+Computer Science Basics:
 1. Vectors are used to store groups of cards in both the pool of possible cards and the decks for the player and enemies. "cardClass.hpp"
 2. Algebra is used to calculate how damage should be done when the target has defence that negates some damage. "cardClass.hpp"
 3. The sprites are outputted to the screen and the player uses inputs to move the character "main.cpp"
