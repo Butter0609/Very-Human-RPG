@@ -75,19 +75,25 @@ void playerDrawCards(actor &player, int amount = 1){
 void playCard(actor &user, actor &opponent,card &c){
     opponent.health -= clamp(((int)round(c.damage * user.atkbuffs) - opponent.def),0,100);
     opponent.def -= (int)round(c.damage * user.atkbuffs);
-    if(c.effect != status::NONE){
-        opponent.status = c.effect;
-    } else if (c.effect == status::CLEAR){
-        user.status = status::NONE;
-    } else if (c.effect == status::REGENERATION){
-        user.status = c.effect;
+    switch (c.effect) {
+        case status::POISON:
+            opponent.state = status::POISON;
+            break;
+        case status::CLEAR:
+            user.state = status::NONE;
+            break;
+        case status::REGENERATION:
+            user.state = status::REGENERATION;
+            break;
+        case status::NONE:
+            break;
     }
     user.atkbuffs *= c.atkBuff;
     if (opponent.def < 0) opponent.def = 0;
     user.def += c.plusDef;
     if(user.state == status::POISON){
         user.health--;
-    } else if(user.status == status::REGENERATION && user.player){
+    } else if(user.state == status::REGENERATION && user.player){
         if(user.health < PLAYER_MAX_HEALTH){
             user.health++;
         }

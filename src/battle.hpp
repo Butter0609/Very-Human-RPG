@@ -237,8 +237,8 @@ inline bool handleEvent(const SDL_Event& event, actor& player, actor& enemy,
                 player.stamina += restoredStamina;
                 used = true;
             }
-            if (selectedItem.curesStatus && player.status != status::NONE) {
-                player.status = status::NONE;
+            if (selectedItem.curesStatus && player.state != status::NONE) {
+                player.state = status::NONE;
                 used = true;
             }
             if (used) {
