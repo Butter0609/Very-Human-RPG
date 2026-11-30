@@ -6,6 +6,7 @@
 #include <vector>
 #include "cardClass.hpp"
 #include "animations.hpp"
+#include "battle.hpp"
 
 namespace {
 enum class MenuMode { None, Inventory, Pause };
