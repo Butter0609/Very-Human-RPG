@@ -13,7 +13,7 @@ const std::vector<DialogueLine> discordMod = {
         {"Discord Mod", "I had to leave my kitten alone in the vc today, a true modern american tragedy"},
         {"Me", "sure man...."},
         {"Discord Mod", "The only way you can cheer me up is by fighting me in a very creative and well thought out deck fight"},
-        {"Me", "I genuinley hav eno clue who you are"},
+        {"Me", "I genuinley have no clue who you are"},
         {"Discord Mod", "I knew a snot nosed kid like you would get all cocky... ALRIGHT LET'S DO THIS"},
         {"Me", "what"}
 };
