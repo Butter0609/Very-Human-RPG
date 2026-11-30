@@ -25,6 +25,8 @@ struct Room {
     float height;
     std::vector<SDL_FRect> obstacles;
     std::vector<Uint8> collisionMask;
+    std::vector<Uint8> playerOnlyCollisionMask;
+    std::vector<Uint8> carOnlyCollisionMask;
 };
 
 SDL_Texture* createRoomTexture(SDL_Renderer* renderer, SDL_Surface* atlas,
@@ -144,6 +146,144 @@ std::vector<Uint8> createReferenceCollisionMask(SDL_Surface* reference,
     return mask;
 }
 
+std::vector<Uint8> createColorLayerMask(SDL_Surface* atlas, const SDL_Rect& sourceRect,
+                                       Uint8 red, Uint8 green, Uint8 blue) {
+    SDL_Surface* layerSurface = SDL_CreateSurface(sourceRect.w, sourceRect.h,
+                                                   SDL_PIXELFORMAT_RGBA32);
+    if (!layerSurface || !SDL_BlitSurface(atlas, &sourceRect, layerSurface, nullptr)) {
+        std::cerr << "Couldn't crop colored map layer: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(layerSurface);
+        return {};
+    }
+
+    std::vector<Uint8> mask(static_cast<size_t>(sourceRect.w) * sourceRect.h);
+    if (!SDL_LockSurface(layerSurface)) {
+        std::cerr << "Couldn't lock colored map layer: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(layerSurface);
+        return {};
+    }
+    for (int y = 0; y < sourceRect.h; ++y) {
+        const auto* pixel = static_cast<const Uint8*>(layerSurface->pixels) +
+                            y * layerSurface->pitch;
+        for (int x = 0; x < sourceRect.w; ++x, pixel += 4) {
+            const bool exactColor =
+                pixel[0] == red && pixel[1] == green && pixel[2] == blue;
+            const bool highlightedGreen = red == 0 && green == 255 && blue == 0 &&
+                                          pixel[0] == 128 && pixel[1] == 255 &&
+                                          pixel[2] == 128;
+            mask[static_cast<size_t>(y) * sourceRect.w + x] =
+                exactColor || highlightedGreen;
+        }
+    }
+    SDL_UnlockSurface(layerSurface);
+    SDL_DestroySurface(layerSurface);
+    return mask;
+}
+
+SDL_Texture* createColorOverlayTexture(SDL_Renderer* renderer, SDL_Surface* mapAtlas,
+                                       SDL_Surface* layerAtlas,
+                                       const SDL_Rect& sourceRect,
+                                       Uint8 red, Uint8 green, Uint8 blue) {
+    SDL_Surface* overlaySurface = SDL_CreateSurface(sourceRect.w, sourceRect.h,
+                                                     SDL_PIXELFORMAT_RGBA32);
+    SDL_Surface* layerSurface = SDL_CreateSurface(sourceRect.w, sourceRect.h,
+                                                   SDL_PIXELFORMAT_RGBA32);
+    if (!overlaySurface || !layerSurface ||
+        !SDL_BlitSurface(mapAtlas, &sourceRect, overlaySurface, nullptr) ||
+        !SDL_BlitSurface(layerAtlas, &sourceRect, layerSurface, nullptr)) {
+        std::cerr << "Couldn't crop outdoor foreground layer: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(overlaySurface);
+        SDL_DestroySurface(layerSurface);
+        return nullptr;
+    }
+
+    if (!SDL_LockSurface(overlaySurface)) {
+        std::cerr << "Couldn't lock outdoor foreground layer: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(overlaySurface);
+        SDL_DestroySurface(layerSurface);
+        return nullptr;
+    }
+    if (!SDL_LockSurface(layerSurface)) {
+        std::cerr << "Couldn't lock outdoor layer reference: " << SDL_GetError() << '\n';
+        SDL_UnlockSurface(overlaySurface);
+        SDL_DestroySurface(overlaySurface);
+        SDL_DestroySurface(layerSurface);
+        return nullptr;
+    }
+    const size_t pixelCount = static_cast<size_t>(sourceRect.w) * sourceRect.h;
+    std::vector<Uint8> redBoundary(pixelCount);
+    std::vector<Uint8> exterior(pixelCount);
+    for (int y = 0; y < sourceRect.h; ++y) {
+        const auto* layerPixel = static_cast<const Uint8*>(layerSurface->pixels) +
+                                 y * layerSurface->pitch;
+        for (int x = 0; x < sourceRect.w; ++x, layerPixel += 4) {
+            const bool exactRed =
+                layerPixel[0] == red && layerPixel[1] == green && layerPixel[2] == blue;
+            const bool blendedRed = layerPixel[0] >= 128 &&
+                                    layerPixel[0] > layerPixel[1] + 50 &&
+                                    layerPixel[0] > layerPixel[2] + 50;
+            redBoundary[static_cast<size_t>(y) * sourceRect.w + x] =
+                exactRed || blendedRed;
+        }
+    }
+
+    std::vector<size_t> floodStack;
+    auto addExteriorPixel = [&](int x, int y) {
+        const size_t index = static_cast<size_t>(y) * sourceRect.w + x;
+        if (!redBoundary[index] && !exterior[index]) {
+            exterior[index] = 1;
+            floodStack.push_back(index);
+        }
+    };
+    for (int x = 0; x < sourceRect.w; ++x) {
+        addExteriorPixel(x, 0);
+        addExteriorPixel(x, sourceRect.h - 1);
+    }
+    for (int y = 0; y < sourceRect.h; ++y) {
+        addExteriorPixel(0, y);
+        addExteriorPixel(sourceRect.w - 1, y);
+    }
+    while (!floodStack.empty()) {
+        const size_t index = floodStack.back();
+        floodStack.pop_back();
+        const int x = static_cast<int>(index % sourceRect.w);
+        const int y = static_cast<int>(index / sourceRect.w);
+        if (x > 0) addExteriorPixel(x - 1, y);
+        if (x + 1 < sourceRect.w) addExteriorPixel(x + 1, y);
+        if (y > 0) addExteriorPixel(x, y - 1);
+        if (y + 1 < sourceRect.h) addExteriorPixel(x, y + 1);
+    }
+
+    for (int y = 0; y < sourceRect.h; ++y) {
+        auto* mapPixel = static_cast<Uint8*>(overlaySurface->pixels) +
+                         y * overlaySurface->pitch;
+        for (int x = 0; x < sourceRect.w; ++x, mapPixel += 4) {
+            const size_t index = static_cast<size_t>(y) * sourceRect.w + x;
+            const int mapX = sourceRect.x + x;
+            const int mapY = sourceRect.y + y;
+            const bool insideLowerBridgeForeground =
+                mapX >= 258 && mapX < 322 && mapY >= 1102 && mapY < 1150;
+            if (!redBoundary[index] && exterior[index] &&
+                !insideLowerBridgeForeground) {
+                mapPixel[3] = 0;
+            }
+        }
+    }
+    SDL_UnlockSurface(layerSurface);
+    SDL_UnlockSurface(overlaySurface);
+
+    SDL_Texture* texture = SDL_CreateTextureFromSurface(renderer, overlaySurface);
+    SDL_DestroySurface(overlaySurface);
+    SDL_DestroySurface(layerSurface);
+    if (!texture) {
+        std::cerr << "Couldn't create outdoor foreground texture: " << SDL_GetError() << '\n';
+        return nullptr;
+    }
+    SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
+    return texture;
+}
+
 std::vector<Uint8> createRoomFloorCollisionMask(SDL_Surface* atlas,
                                                 const SDL_Rect& sourceRect) {
     SDL_Surface* roomSurface = SDL_CreateSurface(sourceRect.w, sourceRect.h,
@@ -218,6 +358,51 @@ std::vector<Uint8> createYellowRoomCollisionMask(SDL_Surface* atlas,
             const bool walkable = (tiledFloor && !upperWall && !longCounter &&
                                    !tableFootprint) ||
                                   leftPassage || rightPassage;
+            mask[static_cast<size_t>(y) * sourceRect.w + x] = !walkable;
+        }
+    }
+    SDL_UnlockSurface(roomSurface);
+    SDL_DestroySurface(roomSurface);
+    return mask;
+}
+
+std::vector<Uint8> createRedWorkroomCollisionMask(SDL_Surface* atlas,
+                                                  const SDL_Rect& sourceRect) {
+    SDL_Surface* roomSurface = SDL_CreateSurface(sourceRect.w, sourceRect.h,
+                                                  SDL_PIXELFORMAT_RGBA32);
+    if (!roomSurface || !SDL_BlitSurface(atlas, &sourceRect, roomSurface, nullptr)) {
+        std::cerr << "Couldn't crop red workroom collision data: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(roomSurface);
+        return {};
+    }
+
+    std::vector<Uint8> mask(static_cast<size_t>(sourceRect.w) * sourceRect.h);
+    if (!SDL_LockSurface(roomSurface)) {
+        std::cerr << "Couldn't lock red workroom collision data: " << SDL_GetError() << '\n';
+        SDL_DestroySurface(roomSurface);
+        return {};
+    }
+    for (int y = 0; y < sourceRect.h; ++y) {
+        const auto* pixel = static_cast<const Uint8*>(roomSurface->pixels) +
+                            y * roomSurface->pitch;
+        for (int x = 0; x < sourceRect.w; ++x, pixel += 4) {
+            const bool carpetFloor =
+                (pixel[0] == 200 && pixel[1] == 128 && pixel[2] == 120) ||
+                (pixel[0] == 216 && pixel[1] == 168 && pixel[2] == 160) ||
+                (pixel[0] == 184 && pixel[1] == 96 && pixel[2] == 80) ||
+                (pixel[0] == 192 && pixel[1] == 88 && pixel[2] == 64);
+            const bool computerChairRow = (y >= 78 && y < 97) || (y >= 127 && y < 146);
+            const bool computerChair = computerChairRow &&
+                                       ((x >= 83 && x < 103) ||
+                                        (x >= 146 && x < 166) ||
+                                        (x >= 210 && x < 230));
+            const bool receptionChairs =
+                (x >= 14 && x < 31 && y >= 77 && y < 96) ||
+                (x >= 32 && x < 65 && y >= 95 && y < 113);
+            const bool leftDoorOpening = x >= 18 && x < 40 && y < 39;
+            const bool rightDoorOpening = x >= 210 && x < 232 && y < 39;
+            const bool walkable = carpetFloor || computerChair || receptionChairs ||
+                                  leftDoorOpening || rightDoorOpening;
             mask[static_cast<size_t>(y) * sourceRect.w + x] = !walkable;
         }
     }
@@ -386,6 +571,7 @@ int main() {
     const SDL_Rect bedroomCrop = {800, 24, 144, 144};
         const SDL_Rect nextIndoorRoomCrop = {568, 306, 368, 162};
     const SDL_Rect topYellowRoomCrop = {282, 0, 136, 154};
+    const SDL_Rect redWorkroomCrop = {636, 153, 280, 147};
     const SDL_Rect outdoorCityCrop = {0, 0, 735, 318};
     SDL_Texture* diningRoomTexture = createRoomTexture(renderer, mapAtlas, diningRoomCrop);
     SDL_Texture* bedroomTexture = createRoomTexture(renderer, mapAtlas, bedroomCrop);
@@ -408,6 +594,15 @@ int main() {
                                                                   nextIndoorAtlas,
                                                                   topYellowRoomCrop)
                                                             : std::vector<Uint8>{};
+          SDL_Texture* redWorkroomTexture = nextIndoorAtlas
+                                    ? createRoomTexture(renderer, nextIndoorAtlas,
+                                                redWorkroomCrop)
+                                    : nullptr;
+          std::vector<Uint8> redWorkroomCollisionMask = nextIndoorAtlas
+                                           ? createRedWorkroomCollisionMask(
+                                               nextIndoorAtlas,
+                                               redWorkroomCrop)
+                                           : std::vector<Uint8>{};
         SDL_DestroySurface(nextIndoorAtlas);
     const string outdoorMapPath = string(basePath) + "assets/outdoorHomeMap.bmp";
     SDL_Surface* outdoorMapAtlas = SDL_LoadBMP(outdoorMapPath.c_str());
@@ -432,10 +627,24 @@ int main() {
                                          ? createMapTexture(renderer, outsideMapAtlas,
                                                             outsideMapCrop)
                                          : nullptr;
-    SDL_Texture* bridgeForegroundTexture = outsideMapAtlas
-                                               ? createMapTexture(renderer, outsideMapAtlas,
-                                                                  bridgeForegroundCrop)
-                                               : nullptr;
+    const string outsideLayersPath = string(basePath) + "assets/layers1.bmp";
+    SDL_Surface* outsideLayersAtlas = SDL_LoadBMP(outsideLayersPath.c_str());
+    SDL_Texture* outsideForegroundTexture = outsideMapAtlas && outsideLayersAtlas
+                                                ? createColorOverlayTexture(
+                                                      renderer, outsideMapAtlas,
+                                                      outsideLayersAtlas, outsideMapCrop,
+                                                      255, 0, 0)
+                                                : nullptr;
+    std::vector<Uint8> outsidePlayerOnlyCollisionMask = outsideLayersAtlas
+                                                            ? createColorLayerMask(
+                                                                  outsideLayersAtlas,
+                                                                  outsideMapCrop, 0, 255, 0)
+                                                            : std::vector<Uint8>{};
+    std::vector<Uint8> outsideCarOnlyCollisionMask = outsideLayersAtlas
+                                                        ? createColorLayerMask(
+                                                              outsideLayersAtlas,
+                                                              outsideMapCrop, 0, 0, 255)
+                                                        : std::vector<Uint8>{};
     const string outsideBordersPath = string(basePath) + "assets/Borders2.bmp";
     SDL_Surface* outsideBordersAtlas = SDL_LoadBMP(outsideBordersPath.c_str());
     std::vector<Uint8> outsideCollisionMask = outsideBordersAtlas && outsideMapAtlas
@@ -444,20 +653,24 @@ int main() {
                                                         outsideMapCrop, true)
                                                   : std::vector<Uint8>{};
     SDL_DestroySurface(outsideBordersAtlas);
+    SDL_DestroySurface(outsideLayersAtlas);
     SDL_DestroySurface(outsideMapAtlas);
     SDL_DestroySurface(mapAtlas);
     if (!diningRoomTexture || !bedroomTexture || !nextIndoorRoomTexture ||
         nextIndoorCollisionMask.empty() || !topYellowRoomTexture ||
-        topYellowRoomCollisionMask.empty() || !outdoorCityTexture ||
+        topYellowRoomCollisionMask.empty() || !redWorkroomTexture ||
+        redWorkroomCollisionMask.empty() || !outdoorCityTexture ||
         housingCollisionMask.empty() ||
-        !outsideMapTexture || !bridgeForegroundTexture || outsideCollisionMask.empty()) {
+        !outsideMapTexture || !outsideForegroundTexture || outsideCollisionMask.empty() ||
+        outsidePlayerOnlyCollisionMask.empty() || outsideCarOnlyCollisionMask.empty()) {
         SDL_DestroyTexture(diningRoomTexture);
         SDL_DestroyTexture(bedroomTexture);
         SDL_DestroyTexture(nextIndoorRoomTexture);
         SDL_DestroyTexture(topYellowRoomTexture);
+        SDL_DestroyTexture(redWorkroomTexture);
         SDL_DestroyTexture(outdoorCityTexture);
         SDL_DestroyTexture(outsideMapTexture);
-        SDL_DestroyTexture(bridgeForegroundTexture);
+        SDL_DestroyTexture(outsideForegroundTexture);
         SDL_DestroyTexture(sprite);
         SDL_DestroyRenderer(renderer);
         SDL_DestroyWindow(window);
@@ -512,6 +725,12 @@ int main() {
                        mapScale, static_cast<float>(topYellowRoomCrop.w),
                        static_cast<float>(topYellowRoomCrop.h),
                        {}, topYellowRoomCollisionMask};
+    Room redWorkroom{redWorkroomTexture,
+                     {0.0f, 0.0f, redWorkroomCrop.w * mapScale,
+                      redWorkroomCrop.h * mapScale},
+                     mapScale, static_cast<float>(redWorkroomCrop.w),
+                     static_cast<float>(redWorkroomCrop.h),
+                     {}, redWorkroomCollisionMask};
     Room outdoorCity{outdoorCityTexture,
                      {0.0f, 0.0f, outdoorCityCrop.w * mapScale,
                       outdoorCityCrop.h * mapScale},
@@ -523,7 +742,8 @@ int main() {
                        outsideMapCrop.h * mapScale},
                       mapScale, static_cast<float>(outsideMapCrop.w),
                       static_cast<float>(outsideMapCrop.h),
-                      {}, outsideCollisionMask};
+                      {}, outsideCollisionMask, outsidePlayerOnlyCollisionMask,
+                      outsideCarOnlyCollisionMask};
     struct CitySpawn {
         float centerX;
         float footY;
@@ -540,6 +760,10 @@ int main() {
     const CitySpawn citySpawn = citySpawns[spawnChoice(randomEngine)];
     constexpr float topYellowEntranceCenterX = 584.0f;
     constexpr float topYellowExitCenterX = 612.0f;
+    constexpr float outdoorWorkroomDoorThresholdY = 278.0f;
+    const std::array<float, 2> outdoorWorkroomDoorCentersX = {256.0f, 303.0f};
+    const std::array<float, 2> redWorkroomDoorCentersX = {28.0f, 220.0f};
+    int outdoorWorkroomDoorIndex = 0;
     constexpr float futureMapDoorThresholdY = 1428.0f;
     constexpr float futureMapDoorHalfWidth = 9.0f;
     const std::array<float, 2> futureMapDoorCentersX = {272.0f, 321.0f};
@@ -567,6 +791,8 @@ int main() {
     Uint64 interactionMessageUntil = 0;
     bool doormatMessageShown = false;
     bool cityExitMessageShown = false;
+    bool redWorkroomAwaitingSeat = false;
+    bool redWorkroomEventTriggered = false;
     bool doorWalkActive = false;
     bool doorWalkAligning = false;
     bool doorWalkHorizontal = false;
@@ -737,7 +963,8 @@ int main() {
                                     : currentRoom == 1 ? &bedroom
                                     : currentRoom == 2 ? &outdoorCity
                                     : currentRoom == 3 ? &outsideWorld
-                                    : currentRoom == 4 ? &nextIndoorRoom : &topYellowRoom;
+                                    : currentRoom == 4 ? &nextIndoorRoom
+                                    : currentRoom == 5 ? &topYellowRoom : &redWorkroom;
                         if (currentRoom == 0) {
                             playerX = activeRoom->bounds.x +
                                       (40.0f - playerWidth / (2.0f * activeRoom->scale)) * activeRoom->scale;
@@ -778,6 +1005,22 @@ int main() {
                                                  0.0f, activeRoom->bounds.w - 800.0f);
                             cameraY = std::clamp(playerY + playerHeight * 0.5f - 300.0f,
                                                  0.0f, activeRoom->bounds.h - 600.0f);
+                        } else if (currentRoom == 3 && sourceRoom == 6) {
+                            const float doorCenterX =
+                                outdoorWorkroomDoorCentersX[outdoorWorkroomDoorIndex];
+                            playerX = activeRoom->bounds.x +
+                                      (doorCenterX - playerWidth /
+                                                         (2.0f * activeRoom->scale)) *
+                                          activeRoom->scale;
+                            playerY = activeRoom->bounds.y +
+                                      (outdoorWorkroomDoorThresholdY + 12.0f) *
+                                          activeRoom->scale -
+                                      playerHeight;
+                            directionRow = 3;
+                            cameraX = std::clamp(playerX + playerWidth * 0.5f - 400.0f,
+                                                 0.0f, activeRoom->bounds.w - 800.0f);
+                            cameraY = std::clamp(playerY + playerHeight * 0.5f - 300.0f,
+                                                 0.0f, activeRoom->bounds.h - 600.0f);
                         } else if (currentRoom == 3) {
                             playerX = activeRoom->bounds.x +
                                       (outsideReturnDoorCenterX - playerWidth /
@@ -805,6 +1048,21 @@ int main() {
                                                  0.0f, activeRoom->bounds.w - 800.0f);
                             cameraY = std::clamp(playerY + playerHeight * 0.5f - 300.0f,
                                                  0.0f, activeRoom->bounds.h - 600.0f);
+                        } else if (currentRoom == 6 && sourceRoom == 3) {
+                            const float roomDoorCenterX =
+                                redWorkroomDoorCentersX[outdoorWorkroomDoorIndex];
+                            playerX = activeRoom->bounds.x +
+                                      (roomDoorCenterX - playerWidth /
+                                                           (2.0f * activeRoom->scale)) *
+                                          activeRoom->scale;
+                            playerY = activeRoom->bounds.y + 38.0f * activeRoom->scale -
+                                      playerHeight;
+                            directionRow = 0;
+                            redWorkroomAwaitingSeat = true;
+                            redWorkroomEventTriggered = false;
+                            cameraX = std::clamp(playerX + playerWidth * 0.5f - 400.0f,
+                                                 0.0f, activeRoom->bounds.w - 800.0f);
+                            cameraY = 0.0f;
                         } else if (currentRoom == 5 && sourceRoom == 2) {
                             constexpr float entranceCenterX = 8.0f;
                             constexpr float entranceFootY = 142.0f;
@@ -891,10 +1149,18 @@ int main() {
                         static_cast<int>(std::ceil(localBottom)) - 1);
                     for (int mapY = firstY; mapY <= lastY; ++mapY) {
                         for (int mapX = firstX; mapX <= lastX; ++mapX) {
+                            const size_t collisionIndex =
+                                static_cast<size_t>(mapY) *
+                                    static_cast<size_t>(activeRoom->width) +
+                                static_cast<size_t>(mapX);
+                            const bool sharedCollision =
+                                activeRoom->collisionMask[collisionIndex];
+                            const bool playerOnlyCollision =
+                                currentRoom == 3 &&
+                                collisionIndex < activeRoom->playerOnlyCollisionMask.size() &&
+                                activeRoom->playerOnlyCollisionMask[collisionIndex];
                             const bool maskedCollision =
-                                activeRoom->collisionMask[static_cast<size_t>(mapY) *
-                                                            static_cast<size_t>(activeRoom->width) +
-                                                        static_cast<size_t>(mapX)];
+                                sharedCollision || playerOnlyCollision;
                             if (!maskedCollision) {
                                 continue;
                             }
@@ -924,6 +1190,17 @@ int main() {
                             if (currentRoom == 3) {
                                 const float pixelCenterX = static_cast<float>(mapX) + 0.5f;
                                 const float pixelCenterY = static_cast<float>(mapY) + 0.5f;
+                                for (const float doorCenterX : outdoorWorkroomDoorCentersX) {
+                                    const bool withinDoorWidth =
+                                        std::abs(pixelCenterX - doorCenterX) <= 9.0f;
+                                    const bool withinDoorWall =
+                                        pixelCenterY >= outdoorWorkroomDoorThresholdY - 18.0f &&
+                                        pixelCenterY <= outdoorWorkroomDoorThresholdY + 5.0f;
+                                    if (withinDoorWidth && withinDoorWall) {
+                                        atFutureMapDoor = true;
+                                        break;
+                                    }
+                                }
                                 for (const float doorCenterX : futureMapDoorCentersX) {
                                     const bool withinDoorWidth =
                                         std::abs(pixelCenterX - doorCenterX) <=
@@ -1073,7 +1350,27 @@ int main() {
                         }
                     }
                 }
-                if (crossedFutureMapDoor) {
+                bool crossedWorkroomDoor = false;
+                if (moveY < 0.0f && previousWorldFootY > outdoorWorkroomDoorThresholdY &&
+                    worldFootY <= outdoorWorkroomDoorThresholdY) {
+                    for (int doorIndex = 0;
+                         doorIndex < static_cast<int>(outdoorWorkroomDoorCentersX.size());
+                         ++doorIndex) {
+                        if (std::abs(worldCenterX -
+                                     outdoorWorkroomDoorCentersX[doorIndex]) <= 10.0f) {
+                            outdoorWorkroomDoorIndex = doorIndex;
+                            crossedWorkroomDoor = true;
+                            break;
+                        }
+                    }
+                }
+                if (crossedWorkroomDoor) {
+                    doorWalkActive = true;
+                    doorWalkAligning = false;
+                    doorWalkHorizontal = false;
+                    doorTargetRoom = 6;
+                    doorWalkRemaining = 0.35f;
+                } else if (crossedFutureMapDoor) {
                     outsideReturnDoorCenterX =
                         std::abs(worldCenterX - futureMapDoorCentersX[0]) <=
                                 std::abs(worldCenterX - futureMapDoorCentersX[1])
@@ -1129,6 +1426,46 @@ int main() {
                     doorTargetRoom = 2;
                     doorWalkRemaining = 0.35f;
                 }
+            } else if (currentRoom == 6) {
+                const float roomCenterX =
+                    (playerX + playerWidth * 0.5f - activeRoom->bounds.x) /
+                    activeRoom->scale;
+                const float roomFootY =
+                    (playerY + playerHeight - activeRoom->bounds.y) / activeRoom->scale;
+                const float previousRoomFootY =
+                    (previousPlayerY + playerHeight - activeRoom->bounds.y) /
+                    activeRoom->scale;
+                const std::array<float, 3> workroomSeatCentersX = {93.0f, 156.0f, 220.0f};
+                const std::array<float, 2> workroomSeatCentersY = {87.0f, 136.0f};
+                if (redWorkroomAwaitingSeat) {
+                    for (const float seatCenterY : workroomSeatCentersY) {
+                        for (const float seatCenterX : workroomSeatCentersX) {
+                            if (std::abs(roomCenterX - seatCenterX) <= 6.0f &&
+                                std::abs(roomFootY - seatCenterY) <= 5.0f) {
+                                redWorkroomAwaitingSeat = false;
+                                redWorkroomEventTriggered = true;
+                                break;
+                            }
+                        }
+                        if (redWorkroomEventTriggered) break;
+                    }
+                }
+                if (moveY < 0.0f && previousRoomFootY > 35.0f && roomFootY <= 35.0f) {
+                    for (int doorIndex = 0;
+                         doorIndex < static_cast<int>(redWorkroomDoorCentersX.size());
+                         ++doorIndex) {
+                        if (std::abs(roomCenterX - redWorkroomDoorCentersX[doorIndex]) <= 10.0f) {
+                            outdoorWorkroomDoorIndex = doorIndex;
+                            doorWalkActive = true;
+                            doorWalkAligning = false;
+                            doorWalkHorizontal = false;
+                            doorTargetRoom = 3;
+                            doorWalkRemaining = 0.35f;
+                            redWorkroomAwaitingSeat = false;
+                            break;
+                        }
+                    }
+                }
             }
             }
             const Uint64 frameDuration = doorWalkActive && !doorWalkAligning
@@ -1143,26 +1480,29 @@ int main() {
             lastFrameTime = now;
         }
 
-        if (currentRoom == 2 || currentRoom == 3 || currentRoom == 4 || currentRoom == 5) {
+        if (currentRoom == 2 || currentRoom == 3 || currentRoom == 4 ||
+            currentRoom == 5 || currentRoom == 6) {
             constexpr float leftThreshold = 800.0f / 3.0f;
             constexpr float rightThreshold = 800.0f * 2.0f / 3.0f;
             constexpr float topThreshold = 600.0f / 3.0f;
             constexpr float bottomThreshold = 600.0f * 2.0f / 3.0f;
+            const float maxCameraX = std::max(0.0f, activeRoom->bounds.w - 800.0f);
+            const float maxCameraY = std::max(0.0f, activeRoom->bounds.h - 600.0f);
             const float screenPlayerX = playerX + playerWidth * 0.5f - cameraX;
             const float screenPlayerY = playerY + playerHeight * 0.5f - cameraY;
             if (screenPlayerX < leftThreshold) {
                 cameraX = std::clamp(playerX + playerWidth * 0.5f - leftThreshold, 0.0f,
-                                     activeRoom->bounds.w - 800.0f);
+                                     maxCameraX);
             } else if (screenPlayerX > rightThreshold) {
                 cameraX = std::clamp(playerX + playerWidth * 0.5f - rightThreshold, 0.0f,
-                                     activeRoom->bounds.w - 800.0f);
+                                     maxCameraX);
             }
             if (screenPlayerY < topThreshold) {
                 cameraY = std::clamp(playerY + playerHeight * 0.5f - topThreshold, 0.0f,
-                                     activeRoom->bounds.h - 600.0f);
+                                     maxCameraY);
             } else if (screenPlayerY > bottomThreshold) {
                 cameraY = std::clamp(playerY + playerHeight * 0.5f - bottomThreshold, 0.0f,
-                                     activeRoom->bounds.h - 600.0f);
+                                     maxCameraY);
             }
         } else {
             cameraX = 0.0f;
@@ -1185,20 +1525,11 @@ int main() {
                           playerWidth, playerHeight};
         SDL_RenderTexture(renderer, sprite, &sourceRect, &playerRect);
         if (currentRoom == 3) {
-            const float mapPlayerX =
-                (playerX + playerWidth * 0.5f - outsideWorld.bounds.x) / outsideWorld.scale;
-            const float mapPlayerFootY =
-                (playerY + playerHeight - outsideWorld.bounds.y) / outsideWorld.scale;
-            if (mapPlayerX >= 140.0f && mapPlayerX <= 550.0f &&
-                mapPlayerFootY >= 595.0f && mapPlayerFootY <= 650.0f) {
-                const SDL_FRect bridgeDestination = {
-                    outsideWorld.bounds.x + bridgeForegroundCrop.x * outsideWorld.scale - cameraX,
-                    outsideWorld.bounds.y + bridgeForegroundCrop.y * outsideWorld.scale - cameraY,
-                    bridgeForegroundCrop.w * outsideWorld.scale,
-                    bridgeForegroundCrop.h * outsideWorld.scale};
-                SDL_RenderTexture(renderer, bridgeForegroundTexture, nullptr,
-                                  &bridgeDestination);
-            }
+            const SDL_FRect foregroundDestination = {
+                outsideWorld.bounds.x - cameraX, outsideWorld.bounds.y - cameraY,
+                outsideWorld.bounds.w, outsideWorld.bounds.h};
+            SDL_RenderTexture(renderer, outsideForegroundTexture, nullptr,
+                              &foregroundDestination);
         }
         if (currentRoom == 0) {
             const SDL_FRect stairForegroundSource = {28.0f, 0.0f, 24.0f, 29.0f};
@@ -1210,6 +1541,19 @@ int main() {
             const SDL_FRect stairForegroundDest = toScreenRect(bedroom, stairForegroundSource);
             SDL_RenderTexture(renderer, bedroom.texture, &stairForegroundSource,
                               &stairForegroundDest);
+        }
+        if (currentRoom == 6 &&
+            (redWorkroomAwaitingSeat || redWorkroomEventTriggered)) {
+            const SDL_FRect eventBanner = {190.0f, 14.0f, 420.0f, 34.0f};
+            SDL_SetRenderDrawColor(renderer, 18, 30, 34, 225);
+            SDL_RenderFillRect(renderer, &eventBanner);
+            SDL_SetRenderDrawColor(renderer, 210, 224, 198, 255);
+            SDL_RenderRect(renderer, &eventBanner);
+            SDL_SetRenderDrawColor(renderer, 245, 239, 218, 255);
+            SDL_RenderDebugText(renderer, 208.0f, 27.0f,
+                                redWorkroomEventTriggered
+                                    ? "EVENT TRIGGERED!"
+                                    : "Take a seat at one of the computers.");
         }
 
         if (menuMode != MenuMode::None) {
@@ -1244,9 +1588,10 @@ int main() {
     SDL_DestroyTexture(bedroomTexture);
     SDL_DestroyTexture(nextIndoorRoomTexture);
     SDL_DestroyTexture(topYellowRoomTexture);
+    SDL_DestroyTexture(redWorkroomTexture);
     SDL_DestroyTexture(outdoorCityTexture);
     SDL_DestroyTexture(outsideMapTexture);
-    SDL_DestroyTexture(bridgeForegroundTexture);
+    SDL_DestroyTexture(outsideForegroundTexture);
     SDL_DestroyTexture(sprite);
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(window);
