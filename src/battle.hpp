@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -14,8 +15,14 @@ struct State {
     bool inventoryOpen = false;
     bool started = false;
     bool finished = false;
+    bool poolSaved = false;
+    bool rewardClaimed = false;
+    bool rewardComplete = false;
     int hoveredCard = -1;
+    int hoveredReward = -1;
     int enemyMaxHealth = 0;
+    std::vector<card> playerPoolBeforeBattle;
+    std::vector<card> rewardCards;
     std::string message;
 };
 
@@ -26,6 +33,12 @@ inline const SDL_FRect inventoryPanel{420.0f, 112.0f, 368.0f, 330.0f};
 inline SDL_FRect cardBounds(size_t index) {
     return {40.0f + static_cast<float>(index) * 145.0f, 390.0f, 137.0f, 170.0f};
 }
+
+inline SDL_FRect rewardCardBounds(size_t index) {
+    return {40.0f + static_cast<float>(index) * 145.0f, 220.0f, 137.0f, 180.0f};
+}
+
+inline const SDL_FRect continueButton{330.0f, 455.0f, 140.0f, 42.0f};
 
 inline bool contains(const SDL_FRect& rect, float x, float y) {
     return x >= rect.x && x <= rect.x + rect.w &&
@@ -57,6 +70,8 @@ inline void drawHealthBar(SDL_Renderer* renderer, float x, float y, float width,
 inline void start(actor& player, const actor& enemy, State& state) {
     if (state.started) return;
 
+    state.playerPoolBeforeBattle = player.pool;
+    state.poolSaved = true;
     player.player = true;
     state.enemyMaxHealth = std::max(enemy.health, 1);
     const bool uninitializedHand =
@@ -76,6 +91,29 @@ inline void start(actor& player, const actor& enemy, State& state) {
         player.hand.resize(PLAYER_MAX_HAND_SIZE);
     }
     state.started = true;
+}
+
+inline void finish(actor& player, const actor& enemy, State& state) {
+    if (state.finished) return;
+
+    state.finished = true;
+    if (state.poolSaved) {
+        player.pool = state.playerPoolBeforeBattle;
+        state.poolSaved = false;
+    }
+
+    state.rewardCards.clear();
+    if (enemy.hand.empty()) return;
+
+    std::vector<card> availableCards = enemy.hand;
+    while (state.rewardCards.size() < 5) {
+        if (availableCards.empty()) {
+            availableCards = enemy.hand;
+        }
+        const size_t index = static_cast<size_t>(std::rand()) % availableCards.size();
+        state.rewardCards.push_back(availableCards[index]);
+        availableCards.erase(availableCards.begin() + index);
+    }
 }
 
 inline void playCardFromHand(actor& player, actor& enemy, size_t index) {
@@ -180,9 +218,52 @@ inline void draw(SDL_Renderer* renderer, actor& player, const actor& enemy,
     }
 
     if (state.finished) {
+        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 210);
+        const SDL_FRect shade{0.0f, 0.0f, 800.0f, 600.0f};
+        SDL_RenderFillRect(renderer, &shade);
+        drawPanel(renderer, {24.0f, 112.0f, 752.0f, 430.0f}, 27, 38, 48);
         SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
-        SDL_RenderDebugText(renderer, 330.0f, 350.0f,
-                            player.health <= 0 ? "You were defeated" : "Victory!");
+        SDL_RenderDebugText(renderer, 330.0f, 140.0f,
+                            player.health <= 0 ? "Battle ended" : "Victory!");
+        SDL_RenderDebugText(renderer, 235.0f, 180.0f,
+                            state.rewardComplete
+                                ? "Reward collected. You may move on."
+                                : state.rewardClaimed
+                                ? "Card added to your pool. Continue when ready."
+                                : "Choose one enemy card to add to your pool");
+
+        for (size_t index = 0; index < state.rewardCards.size(); ++index) {
+            const card& reward = state.rewardCards[index];
+            SDL_FRect bounds = rewardCardBounds(index);
+            const bool hovered = state.hoveredReward == static_cast<int>(index);
+            if (hovered) bounds.y -= 12.0f;
+            drawPanel(renderer, bounds, 37, 51, 58);
+            if (hovered) {
+                SDL_SetRenderDrawColor(renderer, 245, 220, 110, 255);
+                SDL_RenderRect(renderer, &bounds);
+            }
+            SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
+            SDL_RenderDebugText(renderer, bounds.x + 10.0f, bounds.y + 24.0f,
+                                reward.name.c_str());
+            SDL_RenderDebugText(renderer, bounds.x + 10.0f, bounds.y + 58.0f,
+                                ("Damage: " + std::to_string(reward.damage)).c_str());
+            SDL_RenderDebugText(renderer, bounds.x + 10.0f, bounds.y + 82.0f,
+                                ("Defense: " + std::to_string(reward.plusDef)).c_str());
+            SDL_RenderDebugText(renderer, bounds.x + 10.0f, bounds.y + 106.0f,
+                                ("Cost: " + std::to_string(reward.cost)).c_str());
+        }
+
+        if (state.rewardCards.empty()) {
+            SDL_RenderDebugText(renderer, 300.0f, 260.0f, "The enemy dropped no cards.");
+            drawPanel(renderer, continueButton, 48, 72, 82);
+            SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
+            SDL_RenderDebugText(renderer, 365.0f, 469.0f, "Continue");
+        } else if (state.rewardClaimed) {
+            drawPanel(renderer, continueButton, 48, 72, 82);
+            SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
+            SDL_RenderDebugText(renderer, 365.0f, 469.0f, "Continue");
+        }
+        return;
     }
     if (!state.message.empty()) {
         SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
@@ -195,23 +276,56 @@ inline bool handleEvent(const SDL_Event& event, actor& player, actor& enemy,
     start(player, enemy, state);
     if (event.type == SDL_EVENT_MOUSE_MOTION) {
         state.hoveredCard = -1;
-        for (size_t index = 0; index < player.hand.size(); ++index) {
-            if (!player.hand[index].name.empty() &&
-                contains(cardBounds(index), event.motion.x, event.motion.y)) {
-                state.hoveredCard = static_cast<int>(index);
-                break;
+        state.hoveredReward = -1;
+        if (state.finished) {
+            if (!state.rewardClaimed) {
+                for (size_t index = 0; index < state.rewardCards.size(); ++index) {
+                    if (contains(rewardCardBounds(index), event.motion.x, event.motion.y)) {
+                        state.hoveredReward = static_cast<int>(index);
+                        break;
+                    }
+                }
+            }
+        } else {
+            for (size_t index = 0; index < player.hand.size(); ++index) {
+                if (!player.hand[index].name.empty() &&
+                    contains(cardBounds(index), event.motion.x, event.motion.y)) {
+                    state.hoveredCard = static_cast<int>(index);
+                    break;
+                }
             }
         }
         return true;
     }
 
     if (event.type != SDL_EVENT_MOUSE_BUTTON_DOWN ||
-        event.button.button != SDL_BUTTON_LEFT || state.finished) {
+        event.button.button != SDL_BUTTON_LEFT) {
         return false;
     }
 
     const float x = event.button.x;
     const float y = event.button.y;
+    if (state.finished) {
+        if (state.rewardComplete) return false;
+
+        if (!state.rewardClaimed) {
+            for (size_t index = 0; index < state.rewardCards.size(); ++index) {
+                if (!contains(rewardCardBounds(index), x, y)) continue;
+                player.pool.push_back(state.rewardCards[index]);
+                state.rewardClaimed = true;
+                state.message = "Added " + state.rewardCards[index].name +
+                                " to your pool";
+                return true;
+            }
+        }
+        if ((state.rewardClaimed || state.rewardCards.empty()) &&
+            contains(continueButton, x, y)) {
+            state.rewardComplete = true;
+            return true;
+        }
+        return false;
+    }
+
     if (contains(inventoryButton, x, y)) {
         state.inventoryOpen = !state.inventoryOpen;
         return true;
@@ -266,7 +380,9 @@ inline bool handleEvent(const SDL_Event& event, actor& player, actor& enemy,
             state.message = enemy.name + " had no cards to play";
         }
         player.stamina = PLAYER_MAX_STAMINA;
-        state.finished = player.health <= 0 || enemy.health <= 0;
+        if (player.health <= 0 || enemy.health <= 0) {
+            finish(player, enemy, state);
+        }
         return true;
     }
 
@@ -280,7 +396,9 @@ inline bool handleEvent(const SDL_Event& event, actor& player, actor& enemy,
         }
         player.stamina -= selectedCard.cost;
         playCardFromHand(player, enemy, index);
-        state.finished = player.health <= 0 || enemy.health <= 0;
+        if (player.health <= 0 || enemy.health <= 0) {
+            finish(player, enemy, state);
+        }
         return true;
     }
     return false;

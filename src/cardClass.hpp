@@ -123,18 +123,6 @@ void enemyAttack(actor &enemy,actor &player,bool random = true){
     }
 }
 
-void battle(actor &player, actor &enemy){
-    vector<card> poolCopy = player.pool;
-    playerDrawCards(player,PLAYER_MAX_HAND_SIZE);
-    int cardPosition{};
-    // Replace this with however you what to collect inputs during battles
-    while(cardPosition > 0 && cardPosition <= PLAYER_MAX_HAND_SIZE ){
-        cin >> cardPosition;
-    }
-    if(cardPosition){}
-
-}
-
 
 card poison{"poison",0,0,status::POISON};
 card attack{"attack",1,0};
@@ -158,6 +146,7 @@ actor thug{"thug",{strongAttack,strongAttack,defend,defend,venomStrike},8,1,0,st
 actor guard{"guard",{strongAttack,fortify,defend,defend,fortifiedStrike},12,1,2,status::NONE,false,{}};
 actor berserker{"berserker",{heavyAttack,heavyAttack,empower,strongAttack,defend},14,1,0,status::NONE,false,{}};
 actor finalBoss{"final boss",{heavyAttack,heavyAttack,fortifiedStrike,bossBuff,fortify},20,1,3,status::NONE,false,{}};
+vector<actor> enemies{firstEnemy,thug,guard,berserker,finalBoss};
 
 int main2() {
     string name = "Man";
