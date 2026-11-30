@@ -43,7 +43,7 @@ struct actor {
     int health = 10;
     float atkbuffs = 1;
     int def{};
-    status status = status::NONE;
+    status state = status::NONE;
     bool player = false;
     vector<card> pool{};
     int stamina = PLAYER_MAX_STAMINA;
@@ -85,7 +85,7 @@ void playCard(actor &user, actor &opponent,card &c){
     user.atkbuffs *= c.atkBuff;
     if (opponent.def < 0) opponent.def = 0;
     user.def += c.plusDef;
-    if(user.status == status::POISON){
+    if(user.state == status::POISON){
         user.health--;
     } else if(user.status == status::REGENERATION && user.player){
         if(user.health < PLAYER_MAX_HEALTH){
