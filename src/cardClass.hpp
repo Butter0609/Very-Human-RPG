@@ -157,7 +157,6 @@ actor firstEnemy{"man",{attack,attack,defend,defend},5,1,0,status::NONE,false,{}
 actor thug{"thug",{strongAttack,strongAttack,defend,defend,venomStrike},8,1,0,status::NONE,false,{}};
 actor guard{"guard",{strongAttack,fortify,defend,defend,fortifiedStrike},12,1,2,status::NONE,false,{}};
 actor berserker{"berserker",{heavyAttack,heavyAttack,empower,strongAttack,defend},14,1,0,status::NONE,false,{}};
-actor poisonMage{"poison mage",{venomStrike,venomStrike,bossBuff,defend,defend},10,1,0,status::NONE,false,{}};
 actor finalBoss{"final boss",{heavyAttack,heavyAttack,fortifiedStrike,bossBuff,fortify},20,1,3,status::NONE,false,{}};
 
 int main2() {
