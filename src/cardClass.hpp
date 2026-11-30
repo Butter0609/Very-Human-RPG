@@ -35,6 +35,7 @@ struct item{
     int healthRestore{};
     int staminaRestore{};
     bool curesStatus{};
+    string description{};
 };
 
 struct actor {
@@ -141,16 +142,16 @@ card fortify{"fortify",0,5};
 card bossBuff{"battle frenzy",0,0,status::NONE,2.5,3};
 
 //Enemies have no need for a pool as they don't discard cards after use
-actor firstEnemy{"man",{attack,attack,defend,defend},5,1,0,status::NONE,false,{}};
-actor thug{"thug",{strongAttack,strongAttack,defend,defend,venomStrike},8,1,0,status::NONE,false,{}};
-actor guard{"guard",{strongAttack,fortify,defend,defend,fortifiedStrike},12,1,2,status::NONE,false,{}};
-actor berserker{"berserker",{heavyAttack,heavyAttack,empower,strongAttack,defend},14,1,0,status::NONE,false,{}};
-actor finalBoss{"final boss",{heavyAttack,heavyAttack,fortifiedStrike,bossBuff,fortify},20,1,3,status::NONE,false,{}};
+actor firstEnemy{"Discord Mod",{attack,attack,defend,defend},5,1,0,status::NONE,false,{}};
+actor thug{"White Girl",{strongAttack,strongAttack,defend,defend,venomStrike},8,1,0,status::NONE,false,{}};
+actor guard{"Prius Guy",{strongAttack,fortify,defend,defend,fortifiedStrike},12,1,2,status::NONE,false,{}};
+actor berserker{"Kid",{heavyAttack,heavyAttack,empower,strongAttack,defend},14,1,0,status::NONE,false,{}};
+actor finalBoss{"Drunk Man",{heavyAttack,heavyAttack,fortifiedStrike,bossBuff,fortify},20,1,3,status::NONE,false,{}};
 vector<actor> enemies{firstEnemy,thug,guard,berserker,finalBoss};
 
 int main2() {
     string name = "Man";
-    vector<card> pool = {poison,poison,attack,attack,attack,attack,attack,defend,defend,defend, buffAttack};
+    vector<card> pool = {poison,poison,attack,attack,attack,attack,attack,attack,regen,defend,defend,defend,buffAttack,buffAttack,buffAttack,clear,clear};
     vector<card> hand{PLAYER_MAX_HAND_SIZE};
     actor player = {name,hand,PLAYER_MAX_HEALTH,1,0,status::NONE,true,pool};
     return 0;

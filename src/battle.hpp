@@ -3,11 +3,13 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <vector>
 
 #include "cardClass.hpp"
+//This page is practically completely AI generated
 
 namespace battle_ui {
 
@@ -18,6 +20,7 @@ struct State {
     bool poolSaved = false;
     bool rewardClaimed = false;
     bool rewardComplete = false;
+    bool restartRequested = false;
     int hoveredCard = -1;
     int hoveredReward = -1;
     int enemyMaxHealth = 0;
@@ -39,6 +42,17 @@ inline SDL_FRect rewardCardBounds(size_t index) {
 }
 
 inline const SDL_FRect continueButton{330.0f, 455.0f, 140.0f, 42.0f};
+inline const SDL_FRect restartButton{330.0f, 455.0f, 140.0f, 42.0f};
+
+inline const char* statusName(status currentStatus) {
+    switch (currentStatus) {
+        case status::POISON: return "Poison";
+        case status::REGENERATION: return "Regeneration";
+        case status::CLEAR: return "Clear";
+        case status::NONE: return "None";
+    }
+    return "Unknown";
+}
 
 inline bool contains(const SDL_FRect& rect, float x, float y) {
     return x >= rect.x && x <= rect.x + rect.w &&
@@ -103,6 +117,7 @@ inline void finish(actor& player, const actor& enemy, State& state) {
     }
 
     state.rewardCards.clear();
+    if (player.health <= 0) return;
     if (enemy.hand.empty()) return;
 
     std::vector<card> availableCards = enemy.hand;
@@ -145,7 +160,7 @@ inline void draw(SDL_Renderer* renderer, actor& player, const actor& enemy,
     SDL_SetRenderDrawColor(renderer, 25, 30, 45, 255);
     SDL_RenderClear(renderer);
 
-    drawPanel(renderer, {24.0f, 20.0f, 300.0f, 100.0f}, 37, 51, 58);
+    drawPanel(renderer, {24.0f, 20.0f, 300.0f, 136.0f}, 37, 51, 58);
     SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
     SDL_RenderDebugText(renderer, 40.0f, 38.0f, "PLAYER");
     SDL_RenderDebugText(renderer, 40.0f, 60.0f,
@@ -153,12 +168,18 @@ inline void draw(SDL_Renderer* renderer, actor& player, const actor& enemy,
                          std::to_string(PLAYER_MAX_HEALTH)).c_str());
     drawHealthBar(renderer, 40.0f, 84.0f, 260.0f, player.health, PLAYER_MAX_HEALTH);
     SDL_RenderDebugText(renderer, 40.0f, 104.0f,
+                        (std::string("Status: ") + statusName(player.state)).c_str());
+    SDL_RenderDebugText(renderer, 174.0f, 104.0f,
+                        ("Atk buff: " +
+                         std::to_string(static_cast<int>(std::round(player.atkbuffs * 100.0f))) +
+                         "%").c_str());
+    SDL_RenderDebugText(renderer, 40.0f, 122.0f,
                         ("Stamina: " + std::to_string(player.stamina) + "/" +
                          std::to_string(PLAYER_MAX_STAMINA)).c_str());
-    SDL_RenderDebugText(renderer, 174.0f, 104.0f,
+    SDL_RenderDebugText(renderer, 174.0f, 122.0f,
                         ("Defense: " + std::to_string(player.def)).c_str());
 
-    drawPanel(renderer, {344.0f, 20.0f, 280.0f, 100.0f}, 58, 42, 48);
+    drawPanel(renderer, {344.0f, 20.0f, 280.0f, 136.0f}, 58, 42, 48);
     SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
     SDL_RenderDebugText(renderer, 360.0f, 38.0f, enemy.name.c_str());
     SDL_RenderDebugText(renderer, 360.0f, 60.0f,
@@ -166,6 +187,12 @@ inline void draw(SDL_Renderer* renderer, actor& player, const actor& enemy,
     drawHealthBar(renderer, 360.0f, 84.0f, 248.0f, enemy.health,
                   state.enemyMaxHealth);
     SDL_RenderDebugText(renderer, 360.0f, 104.0f,
+                        (std::string("Status: ") + statusName(enemy.state)).c_str());
+    SDL_RenderDebugText(renderer, 500.0f, 104.0f,
+                        ("Atk buff: " +
+                         std::to_string(static_cast<int>(std::round(enemy.atkbuffs * 100.0f))) +
+                         "%").c_str());
+    SDL_RenderDebugText(renderer, 360.0f, 122.0f,
                         ("Defense: " + std::to_string(enemy.def)).c_str());
 
     drawPanel(renderer, inventoryButton, 48, 72, 82);
@@ -213,6 +240,8 @@ inline void draw(SDL_Renderer* renderer, actor& player, const actor& enemy,
             const float rowY = 160.0f + static_cast<float>(index) * 34.0f;
             SDL_RenderDebugText(renderer, 440.0f, rowY,
                                 inventory[index].name.c_str());
+            SDL_RenderDebugText(renderer, 440.0f, rowY + 12.0f,
+                                inventory[index].description.c_str());
             SDL_RenderDebugText(renderer, 712.0f, rowY, "Use");
         }
     }
@@ -223,8 +252,17 @@ inline void draw(SDL_Renderer* renderer, actor& player, const actor& enemy,
         SDL_RenderFillRect(renderer, &shade);
         drawPanel(renderer, {24.0f, 112.0f, 752.0f, 430.0f}, 27, 38, 48);
         SDL_SetRenderDrawColor(renderer, 225, 238, 222, 255);
+        if (player.health <= 0) {
+            SDL_RenderDebugText(renderer, 350.0f, 200.0f, "GAME OVER");
+            SDL_RenderDebugText(renderer, 300.0f, 250.0f,
+                                "You ran out of health.");
+            drawPanel(renderer, restartButton, 48, 72, 82);
+            SDL_RenderDebugText(renderer, 372.0f, 469.0f, "Restart");
+            return;
+        }
+
         SDL_RenderDebugText(renderer, 330.0f, 140.0f,
-                            player.health <= 0 ? "Battle ended" : "Victory!");
+                            "Victory!");
         SDL_RenderDebugText(renderer, 235.0f, 180.0f,
                             state.rewardComplete
                                 ? "Reward collected. You may move on."
@@ -298,6 +336,14 @@ inline bool handleEvent(const SDL_Event& event, actor& player, actor& enemy,
         return true;
     }
 
+    if (state.finished && player.health <= 0 &&
+        event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
+        (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER ||
+         event.key.key == SDLK_SPACE)) {
+        state.restartRequested = true;
+        return true;
+    }
+
     if (event.type != SDL_EVENT_MOUSE_BUTTON_DOWN ||
         event.button.button != SDL_BUTTON_LEFT) {
         return false;
@@ -306,6 +352,14 @@ inline bool handleEvent(const SDL_Event& event, actor& player, actor& enemy,
     const float x = event.button.x;
     const float y = event.button.y;
     if (state.finished) {
+        if (player.health <= 0) {
+            if (contains(restartButton, x, y)) {
+                state.restartRequested = true;
+                return true;
+            }
+            return false;
+        }
+
         if (state.rewardComplete) return false;
 
         if (!state.rewardClaimed) {
