@@ -7,11 +7,11 @@ Game Criteria:
 1. Player can move around on a world map and go through certain doors to enter buildings
 2. There are 5 combat encounters in the game that use a card system similar to Slay the Spire. The game ends with a quiz that the player must pass to win.
 3. Colors are in the game, but our game has a sprite and pixel based display, so colors aren't done with the colors library
-4. The combat is decently complex and requires thought to win each battle. This is the best display of puzzles in our game
+4. The combat is decently complex and requires thought to win each battle. The game also offers non combative puzzles such as a written test and drivers test.
 5. There is over 40 lines of dialogue between the intro and the dialogue between the player and NPCs
 
 Extra Credit: 
-1. Not done because of not using colors library
+1. Our code implements colors but is not using colors library
 2. https://www.youtube.com/watch?v=aprh2icEDjE
 3. The player has an inventory that can be interacted with to restore health or stamina. The items get removed after use.
 
