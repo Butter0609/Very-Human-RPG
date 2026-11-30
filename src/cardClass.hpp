@@ -134,13 +134,13 @@ card clear{"Clear Head",0,1,status::CLEAR,1,0,"Shake off poison"};
 card regen{"Second Wind",0,1,status::REGENERATION,1,1,"Restores health"};
 
 //Lines 117 - 131 save for line 126 are AI generated
-card venomStrike{"Venom Strike",1,0,status::POISON,1,1,"Poisons foe"};
-card strongAttack{"Heavy Hit",2,0,status::NONE,1,1,"A stronger punch"};
-card heavyAttack{"Risky Smash",4,0,status::POISON,1,2,"Big, costly hit"};
-card fortifiedStrike{"Counterpunch",3,2,status::NONE,1,1,"Hit and brace"};
-card empower{"Gather Strength",0,0,status::NONE,1,1,"Raise attack"};
-card fortify{"Iron Guard",0,5,status::NONE,1,1,"Heavy defense"};
-card bossBuff{"Battle Frenzy",0,0,status::NONE,2.5,3,"Power surges"};
+card venomStrike{"venom strike",1,0,status::POISON};
+card strongAttack{"strong attack",2,0};
+card heavyAttack{"heavy attack",4,0,status::POISON,1,2};
+card fortifiedStrike{"fortified strike",3,2};
+card empower{"empower",0,0,status::NONE};
+card fortify{"fortify",0,5};
+card bossBuff{"battle frenzy",0,0,status::NONE,2.5,3};
 
 //Enemies have no need for a pool as they don't discard cards after use
 actor firstEnemy{"Discord Mod",{attack,attack,defend,defend},5,1,0,status::NONE,false,{}};
